@@ -379,7 +379,7 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
             },
             actions = {
                 LegadoMiuixActionButton(
-                    text = stringResource(R.string.cancel),
+                    text = if (batchSummary != null) "关闭" else stringResource(R.string.cancel),
                     palette = palette,
                     onClick = { dismissAllowingStateLoss() },
                     cornerRadius = style.actionRadius

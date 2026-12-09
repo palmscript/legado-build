@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.snackbar.Snackbar
@@ -179,13 +180,18 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     private fun importMultipleSourceFiles(uris: List<Uri>) {
+        toastOnUi("开始导入 ${uris.size} 个文件，请稍候，完成后会弹出结果")
         lifecycleScope.launch {
             val sb = StringBuilder()
             var totalParsed = 0
             var totalAdded = 0
             var totalUpdated = 0
             uris.forEachIndexed { index, uri ->
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "文件${index + 1}"
+                val name = runCatching {
+                    DocumentFile.fromSingleUri(this@BookSourceActivity, uri)?.name
+                }.getOrNull()
+                    ?: uri.lastPathSegment?.substringAfterLast('/')
+                    ?: "文件${index + 1}"
                 try {
                     val summary = BatchBookSourceImporter.importFromUri(this@BookSourceActivity, uri)
                     totalParsed += summary.total

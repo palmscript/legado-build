@@ -2,6 +2,7 @@ package io.legado.app.ui.association
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.MutableLiveData
 import com.jayway.jsonpath.JsonPath
 import io.legado.app.R
@@ -286,7 +287,17 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     val size = runCatching {
                         context.contentResolver.openAssetFileDescriptor(uri, "r")
                             ?.use { it.length }
-                    }.getOrNull() ?: -1L
+                    }.getOrNull()?.takeIf { it > 0 } ?: runCatching {
+                        context.contentResolver.query(
+                            uri, arrayOf(OpenableColumns.SIZE), null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                                cursor.getLong(0)
+                            } else {
+                                -1L
+                            }
+                        } ?: -1L
+                    }.getOrDefault(-1L)
                     if (size > batchThresholdBytes) {
                         batchProgressLiveData.postValue("正在流式解析，共 ${size / 1024} KB…")
                         val summary = BatchBookSourceImporter.importFromUri(

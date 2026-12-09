@@ -32,13 +32,15 @@ object CheckResultStore {
     /**
      * 开始一次校验任务。返回已完成的 url 集合（无历史进度时为空）。
      */
+    @Synchronized
     fun beginSession(ids: List<String>): Set<String> {
         dir.mkdirs()
         sessionTotal = ids.size
-        val savedTotal = runCatching {
-            progressFile.readLines().firstOrNull()?.trim()?.toIntOrNull()
+        val fingerprint = "${ids.size}|${ids.hashCode()}"
+        val savedHeader = runCatching {
+            progressFile.readLines().firstOrNull()?.trim()
         }.getOrNull()
-        val done = if (savedTotal == ids.size && resultFile.exists()) {
+        val done = if (savedHeader == fingerprint && resultFile.exists()) {
             runCatching {
                 progressFile.readLines().drop(1)
                     .map { it.trim() }
@@ -48,11 +50,20 @@ object CheckResultStore {
         } else {
             resultBuffer.clear()
             progressBuffer.clear()
+            bufferedCount = 0
             resultFile.delete()
-            progressFile.writeText("${ids.size}\n")
+            progressFile.writeText("$fingerprint\n")
             emptySet()
         }
         return done
+    }
+
+    /**
+     * 一次校验正常跑完：删除进度文件，下次是新任务而不是继续上次。
+     */
+    fun endSession() {
+        flush()
+        runCatching { progressFile.delete() }
     }
 
     fun reset() {
@@ -64,6 +75,7 @@ object CheckResultStore {
         bufferedCount = 0
     }
 
+    @Synchronized
     fun record(
         url: String,
         name: String,
@@ -84,16 +96,20 @@ object CheckResultStore {
         if (bufferedCount >= FLUSH_EVERY) flush()
     }
 
+    @Synchronized
     fun flush() {
         if (bufferedCount == 0) return
-        runCatching {
+        val ok = runCatching {
             dir.mkdirs()
             resultFile.appendText(resultBuffer.toString())
             progressFile.appendText(progressBuffer.toString())
+        }.isSuccess
+        // 写失败时保留缓冲以便下次重试；缓冲过大时强制丢弃，避免内存膨胀
+        if (ok || bufferedCount > 5000) {
+            resultBuffer.clear()
+            progressBuffer.clear()
+            bufferedCount = 0
         }
-        resultBuffer.clear()
-        progressBuffer.clear()
-        bufferedCount = 0
     }
 
     data class Summary(
@@ -139,7 +155,7 @@ object CheckResultStore {
         flush()
         val summary = summarize(0)
         if (summary.total > 0) {
-            toastOnUi("校验完成：通过 ${summary.ok}，失败 ${summary.fail}")
+            appCtx.toastOnUi("校验完成：通过 ${summary.ok}，失败 ${summary.fail}")
         }
     }
 

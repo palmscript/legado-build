@@ -122,7 +122,7 @@ class CheckSourceService : BaseService() {
                 }
             }.onStart {
                 originSize = ids.size
-                finishCount = doneSet.size
+                finishCount = ids.count { it in doneSet }
                 notificationMsg = getString(R.string.progress_show, "", finishCount, originSize)
                 upNotification()
             }.onEachParallel(threadCount) {
@@ -137,8 +137,12 @@ class CheckSourceService : BaseService() {
                 )
                 upNotification()
                 appDb.bookSourceDao.update(it)
-            }.onCompletion {
-                CheckResultStore.notifyFinished()
+            }.onCompletion { cause ->
+                CheckResultStore.flush()
+                if (cause == null) {
+                    CheckResultStore.notifyFinished()
+                    CheckResultStore.endSession()
+                }
                 stopSelf()
             }.collect()
         }

@@ -8,6 +8,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.SourceHelp
 import io.legado.app.utils.GSON
 import io.legado.app.utils.inputStream
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,7 @@ data class BatchImportSummary(
     val errors: List<String>
 ) {
     fun toReadableText(): String = buildString {
-        appendLine("书源导入完成")
+        appendLine("书源导入完成（逐行滑动可逐条听结果）")
         appendLine("解析总数：$total")
         appendLine("新增：$added")
         appendLine("覆盖更新：$updated")
@@ -126,19 +127,22 @@ object BatchBookSourceImporter {
         runCatching {
             uri.inputStream(context).getOrThrow().use { ins ->
                 val reader = JsonReader(InputStreamReader(ins, Charsets.UTF_8))
-                reader.isLenient = true
                 when (reader.peek()) {
                     JsonToken.BEGIN_ARRAY -> {
                         reader.beginArray()
                         while (reader.hasNext()) {
-                            val item = runCatching { adapter.read(reader) }
-                            if (item.isSuccess) {
-                                handle(item.getOrThrow())
+                            val result = runCatching { adapter.read(reader) }
+                            val parsed = result.getOrNull()
+                            if (parsed != null) {
+                                handle(parsed)
                             } else {
-                                failed++
-                                recordError("第${total + 1}条解析失败：${item.exceptionOrNull()?.message}")
-                                runCatching { reader.skipValue() }
                                 total++
+                                failed++
+                                val reason = result.exceptionOrNull()?.message ?: "条目为空"
+                                recordError("第${total}条解析失败：$reason")
+                                if (reader.peek() != JsonToken.END_ARRAY) {
+                                    runCatching { reader.skipValue() }
+                                }
                             }
                         }
                         reader.endArray()
@@ -153,6 +157,9 @@ object BatchBookSourceImporter {
         }
         flush()
         ContentProcessor.upReplaceRules()
+        if (added + updated > 0) {
+            runCatching { SourceHelp.adjustSortNumber() }
+        }
         if (parseError != null) recordError("解析中断：$parseError")
         if (total == 0) throw IllegalStateException(parseError ?: "没有读到任何书源")
         BatchImportSummary(total, added, updated, skipped, failed, errors)
