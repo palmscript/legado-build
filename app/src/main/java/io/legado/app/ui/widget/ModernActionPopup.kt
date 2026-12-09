@@ -87,8 +87,33 @@ object ModernActionPopup {
         private val hostDetachListener: View.OnAttachStateChangeListener
     ) {
         private var dismissed = false
+        private var backgroundHidden: List<Pair<View, Int>> = emptyList()
         val isShowing: Boolean
             get() = !dismissed && overlay.parent != null
+
+        /**
+         * 弹窗是直接挂到宿主视图上的普通子 View，无障碍焦点仍会遍历到背后的内容，
+         * 表现为读屏能"穿过"菜单念到列表项。这里临时把背后节点从无障碍树里摘掉。
+         */
+        internal fun isolateAccessibility() {
+            if (backgroundHidden.isNotEmpty()) return
+            val hidden = ArrayList<Pair<View, Int>>()
+            for (i in 0 until host.childCount) {
+                val child = host.getChildAt(i)
+                if (child === overlay) continue
+                hidden.add(child to child.importantForAccessibility)
+                child.importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            backgroundHidden = hidden
+        }
+
+        private fun restoreAccessibility() {
+            backgroundHidden.forEach { (view, old) ->
+                view.importantForAccessibility = old
+            }
+            backgroundHidden = emptyList()
+        }
 
         fun dismiss() {
             if (dismissed) return
@@ -102,6 +127,7 @@ object ModernActionPopup {
                 if (overlay.parent === host) {
                     host.removeView(overlay)
                 }
+                restoreAccessibility()
             }, delay)
         }
     }
@@ -193,6 +219,7 @@ object ModernActionPopup {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        handle?.isolateAccessibility()
         overlay.requestFocus()
         overlay.post {
             visibleState.value = true
@@ -318,6 +345,7 @@ object ModernActionPopup {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        handle?.isolateAccessibility()
         overlay.requestFocus()
         overlay.post {
             visibleState.value = true

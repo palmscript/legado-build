@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -340,6 +342,7 @@ fun AppManagementListRow(
     trailingBeforeSwitch: (@Composable RowScope.() -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null
 ) {
+    val rowClick = onClick
     AppManagementCard(
         palette = palette,
         modifier = modifier.fillMaxWidth(),
@@ -374,6 +377,15 @@ fun AppManagementListRow(
                 modifier = Modifier
                     .weight(1f)
                     .widthIn(min = 0.dp)
+                    // 把标题与副标题合成一个无障碍节点，避免读屏在一行里反复停住
+                    .semantics(mergeDescendants = true) {
+                        if (rowClick != null) {
+                            this.onClick(label = title) {
+                                rowClick()
+                                true
+                            }
+                        }
+                    }
             ) {
                 Text(
                     text = title,

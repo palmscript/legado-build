@@ -603,6 +603,26 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     toastOnUi("还没有校验记录，先跑一次书源校验")
                 }
             },
+            AppManagementMenuAction("进入多选并全选") {
+                // 新版界面把多选入口藏在长按里，读屏下不便操作，这里给一个直达入口
+                selectAll(true)
+                toastOnUi("已选中 ${selectedUrls.value.size} 个书源，可点「校验选中的书源」或「删除」")
+            },
+            AppManagementMenuAction("取消选择") {
+                if (selectedUrls.value.isEmpty()) {
+                    toastOnUi("当前没有选中的书源")
+                } else {
+                    selectAll(false)
+                    toastOnUi("已取消选择")
+                }
+            },
+            AppManagementMenuAction("校验选中的书源") {
+                if (selectedUrls.value.isEmpty()) {
+                    toastOnUi("先选书源，可点菜单里的「进入多选并全选」")
+                } else {
+                    checkSource()
+                }
+            },
             AppManagementMenuAction(getString(R.string.import_on_line)) {
                 showImportDialog()
             },
@@ -917,6 +937,19 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         //手动设置监听 避免点击打开校验设置后对话框关闭
     }
 
+    /**
+     * 单个书源直接校验，不弹关键词输入框，供单行「更多」菜单使用。
+     */
+    private fun checkSingleSource(bookSource: BookSourcePart) {
+        keepScreenOn(true)
+        CheckSource.start(this@BookSourceActivity, listOf(bookSource))
+        val index = sourcesState.indexOf(bookSource)
+        Debug.isChecking = index >= 0
+        updateCheckingState(Debug.isChecking)
+        refreshDebugMessages(force = true)
+        startCheckMessageRefreshJob(index, index)
+    }
+
     private fun resumeCheckSource() {
         if (!Debug.isChecking) {
             return
@@ -1194,6 +1227,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 )
             }
             add(AppManagementMenuAction(getString(R.string.search)) { searchBook(bookSource) })
+            add(AppManagementMenuAction("校验此书源") { checkSingleSource(bookSource) })
             add(AppManagementMenuAction(getString(R.string.debug)) { debug(bookSource) })
             add(
                 AppManagementMenuAction(
