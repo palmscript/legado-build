@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
+import android.net.Uri
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.snackbar.Snackbar
@@ -51,6 +53,7 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.ActivityBookSourceBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.model.CheckResultStore
 import io.legado.app.model.CheckSource
 import io.legado.app.model.Debug
 import io.legado.app.ui.association.ImportBookSourceDialog
@@ -107,6 +110,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import io.legado.app.ui.association.BatchBookSourceImporter
 import kotlinx.coroutines.launch
 
 /**
@@ -145,6 +150,69 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     private val importDoc = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             showDialogFragment(ImportBookSourceDialog(uri.toString()))
+        }
+    }
+    private val multiImportDoc = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        importMultipleSourceFiles(uris)
+    }
+    private val exportCheckResult = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(CheckResultStore.readResultText().toByteArray(Charsets.UTF_8))
+                    }
+                }
+            }
+            if (result.isSuccess) {
+                toastOnUi("校验结果已导出")
+            } else {
+                toastOnUi("导出失败：${result.exceptionOrNull()?.localizedMessage}")
+            }
+        }
+    }
+
+    private fun importMultipleSourceFiles(uris: List<Uri>) {
+        lifecycleScope.launch {
+            val sb = StringBuilder()
+            var totalParsed = 0
+            var totalAdded = 0
+            var totalUpdated = 0
+            uris.forEachIndexed { index, uri ->
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "文件${index + 1}"
+                try {
+                    val summary = BatchBookSourceImporter.importFromUri(this@BookSourceActivity, uri)
+                    totalParsed += summary.total
+                    totalAdded += summary.added
+                    totalUpdated += summary.updated
+                    sb.appendLine(
+                        "【${index + 1}】$name：解析 ${summary.total}，新增 ${summary.added}，" +
+                            "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}"
+                    )
+                    if (summary.errors.isNotEmpty()) {
+                        sb.appendLine("    失败：" + summary.errors.take(5).joinToString("；"))
+                    }
+                } catch (e: Exception) {
+                    sb.appendLine("【${index + 1}】$name：导入失败，${e.localizedMessage}")
+                }
+            }
+            sb.insert(
+                0,
+                "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，更新 $totalUpdated\n\n"
+            )
+            refreshBookSources()
+            showComposeTextInputDialog(
+                title = "批量导入结果",
+                hint = "结果",
+                initialValue = sb.toString(),
+                readOnly = true
+            )
         }
     }
     private val exportDir = registerForActivityResult(HandleFileContract()) {
@@ -513,6 +581,16 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 importDoc.launch {
                     mode = HandleFileContract.FILE
                     allowExtensions = arrayOf("txt", "json")
+                }
+            },
+            AppManagementMenuAction("批量导入多个文件") {
+                multiImportDoc.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            AppManagementMenuAction("导出上次校验结果") {
+                if (CheckResultStore.hasResult()) {
+                    exportCheckResult.launch("书源校验结果.txt")
+                } else {
+                    toastOnUi("还没有校验记录，先跑一次书源校验")
                 }
             },
             AppManagementMenuAction(getString(R.string.import_on_line)) {

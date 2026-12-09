@@ -101,6 +101,19 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     val errorLiveData = MutableLiveData<String>()
     val successLiveData = MutableLiveData<Int>()
 
+    /** 大于该字节数的书源文件走流式批量导入，不再全量解析进内存 */
+    private val batchThresholdBytes = 2L * 1024 * 1024
+
+    /** 最近一次批量导入结果，非空表示本次是批量模式 */
+    val batchResultLiveData = MutableLiveData<BatchImportSummary?>()
+    val batchProgressLiveData = MutableLiveData<String>()
+
+    @Volatile
+    private var lastBatchSummary: BatchImportSummary? = null
+    private var batchProgressReporter: (Int, String) -> Unit = { _, msg ->
+        batchProgressLiveData.postValue(msg)
+    }
+
     val allSources = arrayListOf<BookSource>()
     val checkSources = arrayListOf<BookSourcePart?>()
     val selectStatus = androidx.compose.runtime.mutableStateListOf<Boolean>()
@@ -232,6 +245,8 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     }
 
     fun importSource(text: String) {
+        lastBatchSummary = null
+        batchResultLiveData.postValue(null)
         execute {
             val mText = text.trim()
             when {
@@ -268,13 +283,26 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
 
                 mText.isUri() -> {
                     val uri = Uri.parse(mText)
-                    uri.inputStream(context).getOrThrow().use { inputS ->
-                        GSON.fromJsonArray<BookSource>(inputS).getOrThrow().let {
-                            val source = it.firstOrNull() ?: return@let
-                            if (source.bookSourceUrl.isEmpty()) {
-                                throw NoStackTraceException("不是书源")
+                    val size = runCatching {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")
+                            ?.use { it.length }
+                    }.getOrNull() ?: -1L
+                    if (size > batchThresholdBytes) {
+                        batchProgressLiveData.postValue("正在流式解析，共 ${size / 1024} KB…")
+                        val summary = BatchBookSourceImporter.importFromUri(
+                            context, uri, batchProgressReporter
+                        )
+                        lastBatchSummary = summary
+                        batchResultLiveData.postValue(summary)
+                    } else {
+                        uri.inputStream(context).getOrThrow().use { inputS ->
+                            GSON.fromJsonArray<BookSource>(inputS).getOrThrow().let {
+                                val source = it.firstOrNull() ?: return@let
+                                if (source.bookSourceUrl.isEmpty()) {
+                                    throw NoStackTraceException("不是书源")
+                                }
+                                allSources.addAll(it)
                             }
-                            allSources.addAll(it)
                         }
                     }
                 }
@@ -285,7 +313,13 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             errorLiveData.postValue("ImportError:${it.localizedMessage}")
             AppLog.put("ImportError:${it.localizedMessage}", it)
         }.onSuccess {
-            comparisonSource()
+            val batchSummary = lastBatchSummary
+            if (batchSummary != null) {
+                batchResultLiveData.postValue(batchSummary)
+                successLiveData.postValue(batchSummary.total)
+            } else {
+                comparisonSource()
+            }
         }
     }
 

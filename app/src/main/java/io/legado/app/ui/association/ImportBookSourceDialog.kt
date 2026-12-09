@@ -167,6 +167,8 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
         var errorMsg by remember { mutableStateOf("") }
         var importErrorMsg by remember { mutableStateOf("") }
         var refreshTrigger by remember { mutableIntStateOf(0) }
+        var batchSummary by remember { mutableStateOf<BatchImportSummary?>(null) }
+        var batchProgressText by remember { mutableStateOf("") }
         val conflictRefreshPending = viewModel.conflictRefreshPending
         val conflictRefreshError = viewModel.conflictRefreshError
 
@@ -184,11 +186,23 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                     errorMsg = getString(R.string.wrong_format)
                 }
             }
+            val batchObserver = Observer<BatchImportSummary?> { summary ->
+                if (summary != null) {
+                    batchSummary = summary
+                }
+            }
+            val batchProgressObserver = Observer<String> { msg ->
+                batchProgressText = msg ?: ""
+            }
             viewModel.errorLiveData.observe(viewLifecycleOwner, errorObserver)
             viewModel.successLiveData.observe(viewLifecycleOwner, successObserver)
+            viewModel.batchResultLiveData.observe(viewLifecycleOwner, batchObserver)
+            viewModel.batchProgressLiveData.observe(viewLifecycleOwner, batchProgressObserver)
             onDispose {
                 viewModel.errorLiveData.removeObserver(errorObserver)
                 viewModel.successLiveData.removeObserver(successObserver)
+                viewModel.batchResultLiveData.removeObserver(batchObserver)
+                viewModel.batchProgressLiveData.removeObserver(batchProgressObserver)
             }
         }
 
@@ -245,7 +259,7 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                 when (loadState) {
                     ImportLoadState.LOADING -> {
                         Text(
-                            text = getString(R.string.loading),
+                            text = batchProgressText.ifBlank { getString(R.string.loading) },
                             color = style.secondaryText,
                             fontSize = 14.sp,
                             modifier = Modifier
@@ -264,6 +278,26 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                         )
                     }
                     ImportLoadState.SUCCESS -> {
+                        val summary = batchSummary
+                        if (summary != null) {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 420.dp),
+                                verticalArrangement = Arrangement.spacedBy(AppListSpacing.Normal)
+                            ) {
+                                itemsIndexed(summary.toReadableText().split("\n")) { _, line ->
+                                    Text(
+                                        text = line,
+                                        color = if (line.startsWith("失败")) style.danger
+                                        else style.primaryText,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                        if (summary == null) {
                         refreshTrigger
                         val allSources = viewModel.allSources
                         val selectStatus = viewModel.selectStatus
@@ -339,6 +373,7 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                                 )
                             }
                         }
+                        }
                     }
                 }
             },
@@ -349,7 +384,7 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                     onClick = { dismissAllowingStateLoss() },
                     cornerRadius = style.actionRadius
                 )
-                if (loadState == ImportLoadState.SUCCESS) {
+                if (loadState == ImportLoadState.SUCCESS && batchSummary == null) {
                     Spacer(modifier = Modifier.width(8.dp))
                     LegadoMiuixActionButton(
                         text = stringResource(R.string.ok),

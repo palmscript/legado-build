@@ -23,6 +23,12 @@ interface BookSourceDao {
     @Query("select * from book_sources_part order by customOrder asc")
     fun flowAll(): Flow<List<BookSourcePart>>
 
+    /**
+     * 同步读取全部书源的轻量信息，供批量导入一次性建立冲突索引使用
+     */
+    @Query("select * from book_sources_part")
+    fun getAllPartSync(): List<BookSourcePart>
+
     @Query(
         """select bp.*
         from book_sources b join book_sources_part bp on b.bookSourceUrl = bp.bookSourceUrl 

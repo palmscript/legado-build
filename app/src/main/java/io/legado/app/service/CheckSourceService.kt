@@ -19,6 +19,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.IntentData
 import io.legado.app.help.source.exploreKinds
+import io.legado.app.model.CheckResultStore
 import io.legado.app.model.CheckSource
 import io.legado.app.model.Debug
 import io.legado.app.model.webBook.WebBook
@@ -94,6 +95,7 @@ class CheckSourceService : BaseService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        CheckResultStore.flush()
         Debug.finishChecking()
         searchCoroutine.close()
         postEvent(EventBus.CHECK_SOURCE_DONE, 0)
@@ -106,17 +108,22 @@ class CheckSourceService : BaseService() {
             return
         }
         Debug.clearCheckingCache()
+        val doneSet = CheckResultStore.beginSession(ids)
+        if (doneSet.isNotEmpty()) {
+            toastOnUi("上次已校验 ${doneSet.size} 条，本次从断点继续")
+        }
+        val pending = ids.filter { it !in doneSet }
         checkJob = lifecycleScope.launch(searchCoroutine) {
             flow {
-                for (origin in ids) {
+                for (origin in pending) {
                     appDb.bookSourceDao.getBookSource(origin)?.let {
                         emit(it)
                     }
                 }
             }.onStart {
                 originSize = ids.size
-                finishCount = 0
-                notificationMsg = getString(R.string.progress_show, "", 0, originSize)
+                finishCount = doneSet.size
+                notificationMsg = getString(R.string.progress_show, "", finishCount, originSize)
                 upNotification()
             }.onEachParallel(threadCount) {
                 checkSource(it)
@@ -131,12 +138,15 @@ class CheckSourceService : BaseService() {
                 upNotification()
                 appDb.bookSourceDao.update(it)
             }.onCompletion {
+                CheckResultStore.notifyFinished()
                 stopSelf()
             }.collect()
         }
     }
 
     private suspend fun checkSource(source: BookSource) {
+        val startTime = System.currentTimeMillis()
+        var failReason = ""
         kotlin.runCatching {
             withTimeout(CheckSource.timeout) {
                 doCheckSource(source)
@@ -145,10 +155,23 @@ class CheckSourceService : BaseService() {
             Debug.updateFinalMessage(source.bookSourceUrl, "校验成功")
         }.onFailure {
             currentCoroutineContext().ensureActive()
-            when (it) {
-                is TimeoutCancellationException -> source.addGroup("校验超时")
-                is ScriptException, is WrappedException -> source.addGroup("js失效")
-                !is NoStackTraceException -> source.addGroup("网站失效")
+            failReason = when (it) {
+                is TimeoutCancellationException -> {
+                    source.addGroup("校验超时")
+                    "校验超时"
+                }
+
+                is ScriptException, is WrappedException -> {
+                    source.addGroup("js失效")
+                    "js失效"
+                }
+
+                !is NoStackTraceException -> {
+                    source.addGroup("网站失效")
+                    it.localizedMessage?.take(80) ?: "网站失效"
+                }
+
+                else -> it.localizedMessage?.take(80) ?: "校验失败"
             }
             if (CheckSource.wSourceComment) {
                 source.addErrorComment(it)
@@ -156,6 +179,13 @@ class CheckSourceService : BaseService() {
             Debug.updateFinalMessage(source.bookSourceUrl, "校验失败:${it.localizedMessage}")
         }
         source.respondTime = Debug.getRespondTime(source.bookSourceUrl)
+        CheckResultStore.record(
+            url = source.bookSourceUrl,
+            name = source.bookSourceName ?: "",
+            success = failReason.isEmpty(),
+            reason = failReason,
+            costMs = System.currentTimeMillis() - startTime
+        )
     }
 
     private suspend fun isDomainReachable(domain: String): Boolean {
