@@ -102,6 +102,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -172,9 +173,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 }
             }
             if (result.isSuccess) {
-                toastOnUi("校验结果已导出")
+                this@BookSourceActivity.toastOnUi("校验结果已导出")
             } else {
-                toastOnUi("导出失败：${result.exceptionOrNull()?.localizedMessage}")
+                this@BookSourceActivity.toastOnUi(
+                    "导出失败：${result.exceptionOrNull()?.localizedMessage}"
+                )
             }
         }
     }
@@ -213,7 +216,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，更新 $totalUpdated\n\n"
             )
             refreshBookSources()
-            showComposeTextInputDialog(
+            this@BookSourceActivity.showComposeTextInputDialog(
                 title = "批量导入结果",
                 hint = "结果",
                 initialValue = sb.toString(),
