@@ -15,15 +15,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install SDK packages
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
-
       - name: Build debug APK
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          chmod +x gradlew ci-build.sh
+          bash ci-build.sh
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
