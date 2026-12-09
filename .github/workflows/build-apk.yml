@@ -15,6 +15,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache SDK and Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/android-sdk
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: legado-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            legado-${{ runner.os }}-
+
       - name: Build debug APK
         run: |
           chmod +x gradlew ci-build.sh
