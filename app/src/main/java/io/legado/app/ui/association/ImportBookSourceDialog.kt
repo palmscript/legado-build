@@ -316,12 +316,7 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    val selectAll = viewModel.isSelectAll
-                                    viewModel.selectStatus.forEachIndexed { index, b ->
-                                        if (b != !selectAll) {
-                                            viewModel.selectStatus[index] = !selectAll
-                                        }
-                                    }
+                                    viewModel.setAllSelected(!viewModel.isSelectAll)
                                     refreshTrigger++
                                 }
                                 .padding(vertical = 6.dp)

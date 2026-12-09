@@ -29,6 +29,12 @@ interface BookSourceDao {
     @Query("select * from book_sources_part")
     fun getAllPartSync(): List<BookSourcePart>
 
+    /**
+     * 按 url 批量取书源，供校验等批量场景避免逐条查询
+     */
+    @Query("select * from book_sources where bookSourceUrl in (:keys)")
+    fun getBookSourcesByIds(keys: List<String>): List<BookSource>
+
     @Query(
         """select bp.*
         from book_sources b join book_sources_part bp on b.bookSourceUrl = bp.bookSourceUrl 

@@ -115,8 +115,9 @@ class CheckSourceService : BaseService() {
         val pending = ids.filter { it !in doneSet }
         checkJob = lifecycleScope.launch(searchCoroutine) {
             flow {
-                for (origin in pending) {
-                    appDb.bookSourceDao.getBookSource(origin)?.let {
+                // 分批查询，避免 1800+ 条逐条查库，同时控制内存峰值
+                pending.chunked(200).forEach { chunk ->
+                    appDb.bookSourceDao.getBookSourcesByIds(chunk).forEach {
                         emit(it)
                     }
                 }
@@ -196,7 +197,8 @@ class CheckSourceService : BaseService() {
         return kotlin.runCatching {
             withTimeout(2000) {
                 val url = URI(domain.substringBefore("#"))
-                val port = url.port.takeIf { it > 0 } ?: 80
+                val port = url.port.takeIf { it > 0 }
+                    ?: if (url.scheme.equals("https", true)) 443 else 80
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(url.host, port), 1600)
                     true

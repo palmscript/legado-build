@@ -220,7 +220,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 title = "批量导入结果",
                 hint = "结果",
                 initialValue = sb.toString(),
-                readOnly = true
+                readOnly = true,
+                onPositive = { }
             )
         }
     }

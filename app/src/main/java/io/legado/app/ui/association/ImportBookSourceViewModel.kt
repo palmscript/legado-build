@@ -111,8 +111,26 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
 
     @Volatile
     private var lastBatchSummary: BatchImportSummary? = null
+    private var batchAccum: BatchImportSummary? = null
     private var batchProgressReporter: (Int, String) -> Unit = { _, msg ->
         batchProgressLiveData.postValue(msg)
+    }
+
+    /** 多来源导入时累计各来源的统计 */
+    private fun accumulateSummary(summary: BatchImportSummary) {
+        val cur = batchAccum
+        batchAccum = if (cur == null) {
+            summary
+        } else {
+            BatchImportSummary(
+                total = cur.total + summary.total,
+                added = cur.added + summary.added,
+                updated = cur.updated + summary.updated,
+                skipped = cur.skipped + summary.skipped,
+                failed = cur.failed + summary.failed,
+                errors = (cur.errors + summary.errors).take(500)
+            )
+        }
     }
 
     val allSources = arrayListOf<BookSource>()
@@ -175,6 +193,19 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             return count
         }
 
+    /**
+     * 批量设置选中状态：合并为一次快照提交，避免逐条触发重组导致卡顿
+     */
+    fun setAllSelected(selected: Boolean) {
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            for (i in selectStatus.indices) {
+                if (selectStatus[i] != selected) {
+                    selectStatus[i] = selected
+                }
+            }
+        }
+    }
+
     fun importSelect(onSuccess: () -> Unit, onError: (Throwable) -> Unit) {
         executeLazy {
             val options = BookSourceImportOptions(
@@ -185,11 +216,12 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 addGroup = isAddGroup
             )
             val selectSource = arrayListOf<BookSource>()
+            val localMap = appDb.bookSourceDao.getAllPartSync()
+                .associateBy { it.bookSourceUrl }
             selectStatus.forEachIndexed { index, b ->
                 if (b) {
                     val importedSource = allSources[index]
-                    val localSource = appDb.bookSourceDao
-                        .getBookSourcePart(importedSource.bookSourceUrl)
+                    val localSource = localMap[importedSource.bookSourceUrl]
                     selectSource.add(
                         prepareBookSourceForImport(importedSource, localSource, options)
                     )
@@ -247,6 +279,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
 
     fun importSource(text: String) {
         lastBatchSummary = null
+        batchAccum = null
         batchResultLiveData.postValue(null)
         execute {
             val mText = text.trim()
@@ -269,14 +302,25 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     }
                 }
 
-                mText.isJsonArray() -> GSON.fromJsonArray<BookSource>(mText).getOrThrow()
-                    .let { items ->
-                        val source = items.firstOrNull() ?: return@let
-                        if (source.bookSourceUrl.isEmpty()) {
-                            throw NoStackTraceException("不是书源")
-                        }
-                        allSources.addAll(items)
+                mText.isJsonArray() -> {
+                    if (mText.length > batchThresholdBytes) {
+                        // 大段纯文本：流式解析，避免 GSON 全量建对象
+                        val summary = BatchBookSourceImporter.importFromText(
+                            mText, batchProgressReporter
+                        )
+                        accumulateSummary(summary)
+                        lastBatchSummary = batchAccum
+                    } else {
+                        GSON.fromJsonArray<BookSource>(mText).getOrThrow()
+                            .let { items ->
+                                val source = items.firstOrNull() ?: return@let
+                                if (source.bookSourceUrl.isEmpty()) {
+                                    throw NoStackTraceException("不是书源")
+                                }
+                                allSources.addAll(items)
+                            }
                     }
+                }
 
                 mText.isAbsUrl() -> {
                     importSourceUrl(mText)
@@ -303,8 +347,9 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                         val summary = BatchBookSourceImporter.importFromUri(
                             context, uri, batchProgressReporter
                         )
-                        lastBatchSummary = summary
-                        batchResultLiveData.postValue(summary)
+                        accumulateSummary(summary)
+                        lastBatchSummary = batchAccum
+                        batchResultLiveData.postValue(batchAccum)
                     } else {
                         uri.inputStream(context).getOrThrow().use { inputS ->
                             GSON.fromJsonArray<BookSource>(inputS).getOrThrow().let {
@@ -340,28 +385,40 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             RuleUpdate.cacheBookSourceMap.remove(url)
             return
         }
-        okHttpClient.newCallResponseBody {
+        val body = okHttpClient.newCallResponseBody {
             if (url.endsWith("#requestWithoutUA")) {
                 url(url.substringBeforeLast("#requestWithoutUA"))
                 header(AppConst.UA_NAME, "null")
             } else {
                 url(url)
             }
-        }.useLimitedImportStream {
-            GSON.fromJsonArray<BookSource>(it).getOrThrow().let { list ->
-                val source = list.firstOrNull() ?: return@let
-                if (source.bookSourceUrl.isEmpty()) {
-                    throw NoStackTraceException("不是书源")
+        }
+        val length = body.contentLength()
+        if (length <= 0 || length > batchThresholdBytes) {
+            // 长度未知或超过 2MB：走流式，不再受 4MB 上限约束
+            val summary = BatchBookSourceImporter.importFromResponse(body, batchProgressReporter)
+            accumulateSummary(summary)
+            lastBatchSummary = batchAccum
+            batchResultLiveData.postValue(batchAccum)
+        } else {
+            body.useLimitedImportStream {
+                GSON.fromJsonArray<BookSource>(it).getOrThrow().let { list ->
+                    val source = list.firstOrNull() ?: return@let
+                    if (source.bookSourceUrl.isEmpty()) {
+                        throw NoStackTraceException("不是书源")
+                    }
+                    allSources.addAll(list)
                 }
-                allSources.addAll(list)
             }
         }
     }
 
     private fun comparisonSource() {
         execute {
+            val localMap = appDb.bookSourceDao.getAllPartSync()
+                .associateBy { it.bookSourceUrl }
             allSources.forEach { importedSource ->
-                val localSource = appDb.bookSourceDao.getBookSourcePart(importedSource.bookSourceUrl)
+                val localSource = localMap[importedSource.bookSourceUrl]
                 val conflict = resolveBookSourceImportConflict(importedSource, localSource)
                 checkSources.add(conflict.localSource)
                 selectStatus.add(conflict.selectedByDefault)

@@ -8,12 +8,16 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.http.decompressed
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.utils.GSON
 import io.legado.app.utils.inputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ResponseBody
+import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.StringReader
 
 /**
  * 大批量书源导入结果
@@ -43,7 +47,7 @@ data class BatchImportSummary(
 
 /**
  * 流式批量导入：逐条解析、分批入库，避免一次性把全部书源读进内存导致 OOM。
- * 冲突判定与普通导入保持一致（新源入库，作者更新时间更晚的覆盖，其余跳过）。
+ * 文件、网络响应、纯文本三种来源共用同一套解析与入库逻辑。
  */
 object BatchBookSourceImporter {
 
@@ -53,11 +57,45 @@ object BatchBookSourceImporter {
     /** 失败明细最多记录条数，防止列表本身过大 */
     private const val MAX_ERROR_LINES = 500
 
+    /**
+     * 从本地文件 URI 导入
+     */
     suspend fun importFromUri(
         context: Context,
         uri: Uri,
-        onProgress: (done: Int, message: String) -> Unit = { _, _ -> }
+        onProgress: (Int, String) -> Unit = { _, _ -> }
     ): BatchImportSummary = withContext(Dispatchers.IO) {
+        uri.inputStream(context).getOrThrow().use { input ->
+            importCore(JsonReader(InputStreamReader(input, Charsets.UTF_8)), onProgress)
+        }
+    }
+
+    /**
+     * 从纯文本导入（粘贴、分享进来的大段 JSON）
+     */
+    suspend fun importFromText(
+        text: String,
+        onProgress: (Int, String) -> Unit = { _, _ -> }
+    ): BatchImportSummary = withContext(Dispatchers.IO) {
+        importCore(JsonReader(StringReader(text)), onProgress)
+    }
+
+    /**
+     * 从网络响应导入，无 4MB 限制
+     */
+    suspend fun importFromResponse(
+        body: ResponseBody,
+        onProgress: (Int, String) -> Unit = { _, _ -> }
+    ): BatchImportSummary = withContext(Dispatchers.IO) {
+        body.decompressed().byteStream().use { input ->
+            importCore(JsonReader(InputStreamReader(input, Charsets.UTF_8)), onProgress)
+        }
+    }
+
+    private suspend fun importCore(
+        reader: JsonReader,
+        onProgress: (Int, String) -> Unit
+    ): BatchImportSummary {
         val localMap = appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
         val options = BookSourceImportOptions(
             keepName = AppConfig.importKeepName,
@@ -125,32 +163,38 @@ object BatchBookSourceImporter {
 
         var parseError: String? = null
         runCatching {
-            uri.inputStream(context).getOrThrow().use { ins ->
-                val reader = JsonReader(InputStreamReader(ins, Charsets.UTF_8))
-                when (reader.peek()) {
-                    JsonToken.BEGIN_ARRAY -> {
-                        reader.beginArray()
-                        while (reader.hasNext()) {
-                            val result = runCatching { adapter.read(reader) }
-                            val parsed = result.getOrNull()
-                            if (parsed != null) {
-                                handle(parsed)
-                            } else {
-                                total++
-                                failed++
-                                val reason = result.exceptionOrNull()?.message ?: "条目为空"
-                                recordError("第${total}条解析失败：$reason")
-                                if (reader.peek() != JsonToken.END_ARRAY) {
-                                    runCatching { reader.skipValue() }
-                                }
+            when (reader.peek()) {
+                JsonToken.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        val result = runCatching { adapter.read(reader) }
+                        val parsed = result.getOrNull()
+                        if (parsed != null) {
+                            handle(parsed)
+                        } else {
+                            total++
+                            failed++
+                            val reason = result.exceptionOrNull()?.message ?: "条目为空"
+                            recordError("第${total}条解析失败：$reason")
+                            if (reader.peek() != JsonToken.END_ARRAY) {
+                                runCatching { reader.skipValue() }
                             }
                         }
-                        reader.endArray()
                     }
-
-                    JsonToken.BEGIN_OBJECT -> handle(adapter.read(reader))
-                    else -> throw IllegalStateException("不是书源文件")
+                    reader.endArray()
                 }
+
+                JsonToken.BEGIN_OBJECT -> {
+                    val parsed = adapter.read(reader)
+                    if (parsed == null) {
+                        failed++
+                        recordError("解析失败：条目为空")
+                    } else {
+                        handle(parsed)
+                    }
+                }
+
+                else -> throw IllegalStateException("不是书源文件")
             }
         }.onFailure {
             parseError = it.localizedMessage ?: "读取失败"
@@ -162,6 +206,6 @@ object BatchBookSourceImporter {
         }
         if (parseError != null) recordError("解析中断：$parseError")
         if (total == 0) throw IllegalStateException(parseError ?: "没有读到任何书源")
-        BatchImportSummary(total, added, updated, skipped, failed, errors)
+        return BatchImportSummary(total, added, updated, skipped, failed, errors)
     }
 }
