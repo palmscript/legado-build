@@ -52,7 +52,8 @@ by appCtx.getSharedPreferences("local", Context.MODE_PRIVATE) {
         get() = isLastVersion(1, "readMenuHelpVersion", "firstReadMenu")
 
     val bookSourcesHelpVersionIsLast: Boolean
-        get() = isLastVersion(1, "bookSourceHelpVersion", "firstOpenBookSources")
+        // 版本号从 1 提到 2：定制版新增了多选入口等说明，让老用户重新看到一次帮助
+        get() = isLastVersion(2, "bookSourceHelpVersion", "firstOpenBookSources")
 
     val webDavBookHelpVersionIsLast: Boolean
         get() = isLastVersion(1, "webDavBookHelpVersion", "firstOpenWebDavBook")

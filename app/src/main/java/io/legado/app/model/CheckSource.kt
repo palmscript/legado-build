@@ -14,7 +14,7 @@ object CheckSource {
     var keyword = "我的"
 
     //校验设置
-    var timeout = CacheManager.getLong("checkSourceTimeout") ?: 30000L
+    var timeout = CacheManager.getLong("checkSourceTimeout") ?: 180000L
     var threadCount = CacheManager.getInt("checkSourceThreadCount") ?: 8
     var quickMode = CacheManager.get("checkSourceQuickMode")?.toBoolean() ?: false
     var wSourceComment = CacheManager.get("wSourceComment")?.toBoolean() ?: true
