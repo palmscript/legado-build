@@ -371,8 +371,17 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         )
                     ),
                     onBack = { finish() },
-                    onSelectAll = { selectAll(true) },
-                    onInvertSelection = { revertSelection() }
+                    onSelectAll = {
+                        // 同一处按钮承担全选与取消全选，和旧版的「全选 / 取消全选」行为一致
+                        if (sourcesState.isNotEmpty() && selectedUrls.value.size >= sourcesState.size) {
+                            selectAll(false)
+                        } else {
+                            selectAll(true)
+                        }
+                    },
+                    onInvertSelection = { revertSelection() },
+                    // 书源页让选择操作栏常驻，导入完成返回列表即可直接摸到「全选」
+                    alwaysShowSelectionBar = true
                 ) {
                     BookSourceScreen(
                         sources = sourcesState,
@@ -857,6 +866,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     override fun onClickSelectBarMainAction() {
+        if (selectedUrls.value.isEmpty()) {
+            toastOnUi("还没有选中任何书源，先点左下角的「全选」")
+            return
+        }
         showComposeConfirmDialog(
             title = getString(R.string.draw),
             message = getString(R.string.sure_del),

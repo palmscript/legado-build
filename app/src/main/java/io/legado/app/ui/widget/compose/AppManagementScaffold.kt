@@ -66,6 +66,8 @@ fun AppManagementScaffold(
     onBack: (() -> Unit)? = null,
     onSelectAll: (() -> Unit)? = null,
     onInvertSelection: (() -> Unit)? = null,
+    // 选择操作栏是否常驻：默认沿用上游「选中后才出现」的行为，书源页传 true 让全选入口一直在
+    alwaysShowSelectionBar: Boolean = false,
     content: @Composable (AppManagementPalette) -> Unit
 ) {
     LegadoComposeTheme {
@@ -92,7 +94,8 @@ fun AppManagementScaffold(
             palette = palette,
             actions = bottomActions,
             onSelectAll = onSelectAll,
-            onInvertSelection = onInvertSelection
+            onInvertSelection = onInvertSelection,
+            alwaysShow = alwaysShowSelectionBar
         )
     }
     }
@@ -267,9 +270,10 @@ private fun AppManagementSelectionBottomBar(
     palette: AppManagementPalette,
     actions: List<AppManagementAction>,
     onSelectAll: (() -> Unit)?,
-    onInvertSelection: (() -> Unit)?
+    onInvertSelection: (() -> Unit)?,
+    alwaysShow: Boolean = false
 ) {
-    AnimatedVisibility(visible = selectedCount > 0) {
+    AnimatedVisibility(visible = alwaysShow || selectedCount > 0) {
         val mainAction = actions.lastOrNull { it.danger } ?: actions.lastOrNull()
         val moreActions = if (mainAction == null) actions else actions.filterNot { it === mainAction }
         Row(
@@ -280,8 +284,13 @@ private fun AppManagementSelectionBottomBar(
                 .padding(start = 16.dp, top = 6.dp, end = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val allSelected = totalCount > 0 && selectedCount >= totalCount
             Text(
-                text = stringResource(R.string.select_all_count, selectedCount, totalCount),
+                text = if (allSelected) {
+                    "取消全选（$selectedCount/$totalCount）"
+                } else {
+                    stringResource(R.string.select_all_count, selectedCount, totalCount)
+                }
                 color = palette.settings.bottomBarText,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
