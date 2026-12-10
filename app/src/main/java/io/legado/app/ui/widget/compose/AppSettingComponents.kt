@@ -387,7 +387,10 @@ fun AppManagementListRow(
                             this.stateDescription = if (selected) "已选中" else "未选中"
                         }
                         if (rowClick != null) {
-                            this.onClick(label = title) {
+                            // 动作名要说清"按下去会怎样"，不能拿标题充当标签
+                            this.onClick(
+                                label = if (selectionVisible) "选择此书源" else "编辑此书源"
+                            ) {
                                 rowClick()
                                 true
                             }
@@ -426,11 +429,9 @@ fun AppManagementListRow(
             onEdit?.let {
                 AppManagementIconAction(
                     iconRes = R.drawable.ic_edit,
-                    contentDescription = null,
+                    contentDescription = "编辑",
                     tint = palette.settings.primaryText,
-                    onClick = it,
-                    // 编辑入口已由整行单击提供，这里不再单独占一个读屏焦点
-                    modifier = Modifier.clearAndSetSemantics {}
+                    onClick = it
                 )
             }
             if (moreActions.isNotEmpty()) {

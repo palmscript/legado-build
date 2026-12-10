@@ -84,6 +84,12 @@ class App : Application() {
 
     private lateinit var oldConfig: Configuration
     private val themeConfigurationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * 页面退出后仍需继续跑完的长任务挂在这里（批量导入等）。
+     * 与 Activity 的 lifecycleScope 不同，它不随页面销毁而取消。
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var themeConfigurationJob: Job? = null
     private val themeConfigurationMutex = Mutex()
     private val themeConfigurationGeneration = AtomicLong()

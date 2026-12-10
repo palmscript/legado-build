@@ -153,7 +153,7 @@ fun ReadMenuTitleBar(
             // 返回按钮
             ReadMenuTitleIconButton(
                 painterRes = R.drawable.ic_arrow_back,
-                contentDescription = null,
+                contentDescription = "返回",
                 tint = style.primaryText,
                 style = style,
                 onClick = actions.onBackClick
@@ -357,7 +357,7 @@ fun ReadMenuActionBar(
                 }
                 Icon(
                     painter = painterResource(R.drawable.ic_outline_cloud_24),
-                    contentDescription = null,
+                    contentDescription = "云端同步",
                     tint = style.primaryText.copy(alpha = cloudAlpha),
                     modifier = Modifier
                         .size(22.dp)
@@ -373,7 +373,7 @@ fun ReadMenuActionBar(
             if (state.showCustomButton) {
                 Icon(
                     painter = painterResource(R.drawable.ic_custom),
-                    contentDescription = null,
+                    contentDescription = "自定义按钮",
                     tint = style.accent,
                     modifier = Modifier
                         .size(22.dp)

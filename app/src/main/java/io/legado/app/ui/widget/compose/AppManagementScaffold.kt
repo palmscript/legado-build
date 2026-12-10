@@ -134,7 +134,7 @@ private fun AppManagementTopBar(
             onBack?.let {
                 AppManagementIconAction(
                     iconRes = R.drawable.ic_arrow_back,
-                    contentDescription = null,
+                    contentDescription = "返回",
                     tint = topBarContentColor,
                     onClick = it
                 )
@@ -253,7 +253,7 @@ private fun AppManagementSearchField(
             if (query.isNotEmpty()) {
                 AppManagementIconAction(
                     iconRes = R.drawable.ic_baseline_close,
-                    contentDescription = null,
+                    contentDescription = "清除搜索内容",
                     tint = palette.settings.secondaryText,
                     onClick = { onQueryChange("") },
                     modifier = Modifier.size(32.dp)

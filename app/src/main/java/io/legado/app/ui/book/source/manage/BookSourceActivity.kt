@@ -44,6 +44,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.snackbar.Snackbar
+import io.legado.app.App
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
@@ -135,6 +136,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         private set
     private var snackBar: Snackbar? = null
     private var groupSourcesByDomain = false
+    // 同一页面里只主动弹一次"上次导入结果"，避免每次回来都打扰
+    private var pendingPrompted = false
     private val hostMap = hashMapOf<String, String>()
     private val finalMessageRegex = Regex("成功|失败")
     private val sourcesState = mutableStateListOf<BookSourcePart>()
@@ -183,52 +186,97 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     private fun importMultipleSourceFiles(uris: List<Uri>) {
-        toastOnUi("开始导入 ${uris.size} 个文件，请稍候，完成后会弹出结果")
-        lifecycleScope.launch {
+        if (ImportResultStore.isRunning) {
+            toastOnUi("上一批导入还在进行，等它结束再开新的一批")
+            return
+        }
+        ImportResultStore.setRunning(true)
+        toastOnUi("开始导入 ${uris.size} 个文件，后台进行，可以退出本页，结果会留着")
+        // 导入挂在应用级作用域：页面被关掉不会中断，结果先写盘
+        (application as App).appScope.launch {
+            val startedAt = System.currentTimeMillis()
             val sb = StringBuilder()
             var totalParsed = 0
             var totalAdded = 0
             var totalUpdated = 0
-            uris.forEachIndexed { index, uri ->
-                val name = runCatching {
-                    DocumentFile.fromSingleUri(this@BookSourceActivity, uri)?.name
-                }.getOrNull()
-                    ?: uri.lastPathSegment?.substringAfterLast('/')
-                    ?: "文件${index + 1}"
-                try {
-                    val summary = BatchBookSourceImporter.importFromUri(this@BookSourceActivity, uri)
-                    totalParsed += summary.total
-                    totalAdded += summary.added
-                    totalUpdated += summary.updated
-                    sb.appendLine(
-                        "【${index + 1}】$name：解析 ${summary.total}，新增 ${summary.added}，" +
-                            "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}"
-                    )
-                    if (summary.errors.isNotEmpty()) {
-                        sb.appendLine("    失败：" + summary.errors.take(5).joinToString("；"))
+            try {
+                uris.forEachIndexed { index, uri ->
+                    val fileStart = System.currentTimeMillis()
+                    val name = runCatching {
+                        DocumentFile.fromSingleUri(applicationContext, uri)?.name
+                    }.getOrNull()
+                        ?: uri.lastPathSegment?.substringAfterLast('/')
+                        ?: "文件${index + 1}"
+                    try {
+                        val summary = BatchBookSourceImporter.importFromUri(applicationContext, uri)
+                        totalParsed += summary.total
+                        totalAdded += summary.added
+                        totalUpdated += summary.updated
+                        sb.appendLine(
+                            "【${index + 1}】$name：解析 ${summary.total}，新增 ${summary.added}，" +
+                                "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}"
+                        )
+                        if (summary.errors.isNotEmpty()) {
+                            sb.appendLine("    失败：" + summary.errors.take(5).joinToString("；"))
+                        }
+                    } catch (e: Exception) {
+                        sb.appendLine("【${index + 1}】$name：导入失败，${e.localizedMessage}")
                     }
-                } catch (e: Exception) {
-                    sb.appendLine("【${index + 1}】$name：导入失败，${e.localizedMessage}")
-                }
-            }
-            sb.insert(
-                0,
-                "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，更新 $totalUpdated\n\n"
-            )
-            refreshBookSources()
-            this@BookSourceActivity.showComposeTextInputDialog(
-                title = "批量导入结果",
-                hint = "结果",
-                initialValue = sb.toString(),
-                readOnly = true,
-                onPositive = {
-                    // 关闭结果框即返回列表，此时说出下一步能做什么，避免用户在卡片列表里无处下手
-                    window.decorView.announceForAccessibility(
-                        "导入完成，共新增 $totalAdded 条。点右上角「更多」，可选「校验全部书源」或「进入多选并全选」"
+                    AppLog.put(
+                        "批量导入第${index + 1}个文件（$name）耗时" +
+                            "${System.currentTimeMillis() - fileStart}ms"
                     )
                 }
-            )
+                sb.insert(
+                    0,
+                    "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，更新 $totalUpdated\n\n"
+                )
+                ImportResultStore.saveResult(sb.toString())
+                AppLog.put(
+                    "批量导入完成：${uris.size} 个文件，新增 $totalAdded 条，总耗时" +
+                        "${System.currentTimeMillis() - startedAt}ms"
+                )
+            } finally {
+                ImportResultStore.setRunning(false)
+            }
+            withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed) {
+                    // 页面已经关了：结果留在文件里，下次进来自动弹
+                    return@withContext
+                }
+                refreshBookSources()
+                showImportResultDialog(sb.toString(), totalAdded)
+            }
         }
+    }
+
+    /**
+     * 结果框只在页面存活时弹；关框即清掉未读标记，避免下次进来重复打扰。
+     */
+    private fun showImportResultDialog(result: String, added: Int, fromPending: Boolean = false) {
+        showComposeTextInputDialog(
+            title = if (fromPending) "上次的批量导入结果" else "批量导入结果",
+            hint = "结果",
+            initialValue = result,
+            readOnly = true,
+            onPositive = {
+                ImportResultStore.clear()
+                window.decorView.announceForAccessibility(
+                    "导入完成，共新增 $added 条。点右上角「更多」，可选「校验全部书源」或「进入多选并全选」"
+                )
+            }
+        )
+    }
+
+    /**
+     * 回到书源页时，把上一批没看完的导入结果主动交出来。
+     */
+    private fun showPendingImportResultIfAny() {
+        if (pendingPrompted || !ImportResultStore.hasPendingResult()) return
+        val text = ImportResultStore.peekResult() ?: return
+        pendingPrompted = true
+        val added = Regex("新增 (\\d+)").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        showImportResultDialog(text, added, fromPending = true)
     }
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -808,6 +856,12 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 // 书源上千条时把轮询间隔放宽，避免每 500 毫秒在界面线程上重复做一遍全量工作，
                 // 造成滑动和读屏响应迟滞。小数据量仍保持原来的响应速度。
                 val interval = if (data.size > 1000) 2000L else 500L
+                // 导入、校验进行中：数据库的每批变化都会触发这里，
+                // 若每次都做全量重算，主线程会被占满，正是卡顿的来源。先让路，结束后自然重算一次。
+                if (ImportResultStore.isRunning || Debug.isChecking) {
+                    delay(interval)
+                    return@collect
+                }
                 sourcesState.replaceByIndex(data, ::sameBookSourcePartContent)
                 val currentUrls = data.mapTo(mutableSetOf()) { it.bookSourceUrl }
                 selectedUrls.value = selectedUrls.value.filter { it in currentUrls }.toSet()
@@ -822,6 +876,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
 
     override fun onResume() {
         super.onResume()
+        showPendingImportResultIfAny()
     }
 
     override fun onPause() {
@@ -1410,6 +1465,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     override fun onDestroy() {
+        AppLog.put(
+            "书源页销毁：isFinishing=$isFinishing " +
+                "isChangingConfigurations=$isChangingConfigurations " +
+                "导入进行中=${ImportResultStore.isRunning}"
+        )
         super.onDestroy()
         if (!Debug.isChecking) {
             Debug.debugMessageMap.clear()
