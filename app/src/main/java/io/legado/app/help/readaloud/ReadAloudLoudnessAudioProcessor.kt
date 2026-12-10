@@ -5,6 +5,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.tanh
 
 class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
@@ -13,6 +14,45 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     private var targetGain = 1f
     private var currentGain = 1f
     private var rampSamplesRemaining = 0
+
+    // ---- 听感调节（实验）----
+    // 一阶低通/高通各一路，做出"低频厚度"和"高频明亮度"两个维度，
+    // 每采样只有几次乘加，长文本朗读时开销可忽略。
+    @Volatile
+    private var toneBassGain = 1f
+    @Volatile
+    private var toneTrebleGain = 1f
+    private var lowAlpha = 0.07f
+    private var midAlpha = 0.6f
+    private var lowState = 0f
+    private var midState = 0f
+
+    fun setTone(preset: String) {
+        when (preset) {
+            "warm" -> {
+                toneBassGain = 1.35f
+                toneTrebleGain = 0.98f
+            }
+            "bright" -> {
+                toneBassGain = 0.95f
+                toneTrebleGain = 1.22f
+            }
+            "clear" -> {
+                toneBassGain = 0.90f
+                toneTrebleGain = 1.35f
+            }
+            else -> {
+                toneBassGain = 1f
+                toneTrebleGain = 1f
+            }
+        }
+    }
+
+    private fun updateToneCoefficients(sampleRate: Int) {
+        val rate = sampleRate.coerceAtLeast(8000).toFloat()
+        lowAlpha = (1.0 - exp(-2.0 * Math.PI * 400.0 / rate)).toFloat().coerceIn(0.001f, 0.9f)
+        midAlpha = (1.0 - exp(-2.0 * Math.PI * 3000.0 / rate)).toFloat().coerceIn(0.001f, 0.98f)
+    }
 
     fun setGain(gain: Float) {
         val next = gain.coerceIn(0.35f, 2.4f)
@@ -25,6 +65,7 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
+        updateToneCoefficients(inputAudioFormat.sampleRate)
         return inputAudioFormat
     }
 
@@ -37,7 +78,17 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
             val hi = inputBuffer.get().toInt()
             val sample = ((hi shl 8) or lo).toShort().toInt()
             val gain = nextGain()
-            val normalized = (sample / 32768f) * gain
+            val input = sample / 32768f
+            // 低频分量（一阶低通的输出），高頻分量为原信号减去它
+            lowState += lowAlpha * (input - lowState)
+            midState += midAlpha * (input - midState)
+            val low = lowState
+            // 3kHz 以上的才算高频，中频保持原样，免得"明亮"听起来只是变响
+            val high = input - midState
+            val toned = input +
+                (toneBassGain - 1f) * low +
+                (toneTrebleGain - 1f) * high
+            val normalized = toned * gain
             val shaped = softLimit(normalized)
             val out = (shaped * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             output.put((out and 0xFF).toByte())
@@ -52,12 +103,16 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         currentGain = targetGain
         rampSamplesRemaining = 0
+        lowState = 0f
+        midState = 0f
     }
 
     override fun onReset() {
         targetGain = 1f
         currentGain = 1f
         rampSamplesRemaining = 0
+        lowState = 0f
+        midState = 0f
     }
 
     private fun nextGain(): Float {

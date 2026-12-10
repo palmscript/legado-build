@@ -1272,6 +1272,14 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val aiReadAloudSfxVolumeScale: Float
         get() = aiReadAloudSfxVolume / 100f
 
+    /**
+     * 朗读听感预设：off/warm/bright/clear
+     * 只在自播链路（HTTP 朗读）生效，系统语音库不经过这里。
+     */
+    var readAloudTonePreset: String
+        get() = appCtx.getPrefString(PreferKey.readAloudTonePreset, "off") ?: "off"
+        set(value) = appCtx.putPrefString(PreferKey.readAloudTonePreset, value)
+
     var readAloudSpeakerLoudnessEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.readAloudSpeakerLoudnessEnabled, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.readAloudSpeakerLoudnessEnabled, value)

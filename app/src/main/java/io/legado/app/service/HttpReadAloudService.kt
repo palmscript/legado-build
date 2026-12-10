@@ -289,6 +289,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun applySpeakerVolume(cueIndex: Int = nowSpeak) {
         exoPlayer.volume = 1f
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
+        // 听感调节只作用在自播链路上：系统语音库的声音不经过这里
+        loudnessAudioProcessor.setTone(AppConfig.readAloudTonePreset)
     }
 
     override fun onReadAloudAudioConfigChanged() {

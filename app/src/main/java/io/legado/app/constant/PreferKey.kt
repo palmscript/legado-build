@@ -112,6 +112,7 @@ object PreferKey {
     const val aiReadAloudBgmVolume = "aiReadAloudBgmVolume"
     const val aiReadAloudSfxVolume = "aiReadAloudSfxVolume"
     const val readAloudSpeakerLoudnessEnabled = "readAloudSpeakerLoudnessEnabled"
+    const val readAloudTonePreset = "readAloudTonePreset"
     const val readAloudTargetVoiceVolume = "readAloudTargetVoiceVolume"
     const val readAloudMaxSpeakerGain = "readAloudMaxSpeakerGain"
     const val readAloudNarratorBaseGain = "readAloudNarratorBaseGain"
