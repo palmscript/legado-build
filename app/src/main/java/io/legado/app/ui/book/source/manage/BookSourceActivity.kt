@@ -748,6 +748,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             ).catch {
                 AppLog.put("书源界面更新书源出错", it)
             }.flowOn(IO).conflate().collect { data ->
+                // 数据量越大，每轮全量比对、重建选中集合、刷新调试消息的开销越高。
+                // 书源上千条时把轮询间隔放宽，避免每 500 毫秒在界面线程上重复做一遍全量工作，
+                // 造成滑动和读屏响应迟滞。小数据量仍保持原来的响应速度。
+                val interval = if (data.size > 1000) 2000L else 500L
                 sourcesState.replaceByIndex(data, ::sameBookSourcePartContent)
                 val currentUrls = data.mapTo(mutableSetOf()) { it.bookSourceUrl }
                 selectedUrls.value = selectedUrls.value.filter { it in currentUrls }.toSet()
@@ -755,7 +759,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 updateSourceHostHeaders(data)
                 refreshDebugMessages()
                 upCountView()
-                delay(500)
+                delay(interval)
             }
         }
     }
@@ -795,6 +799,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         }
         isSelectMode.value = selectedUrls.value.isNotEmpty()
         upCountView()
+        if (selectAll && sourcesState.isNotEmpty()) {
+            // 多选态出现后主动播报，避免读屏用户不知道界面已经切换、也不知道接下来去哪找操作栏
+            window.decorView.announceForAccessibility(
+                "已进入多选，共 ${sourcesState.size} 条，已选中 ${selectedUrls.value.size} 条，" +
+                    "底部操作栏可选校验、导出、分享、删除"
+            )
+        }
     }
 
     override fun revertSelection() {

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -548,11 +550,14 @@ private fun AppManagementCheckbox(
                 },
                 shape = RoundedCornerShape(8.dp)
             )
-            .clickable(
+            // 用 toggleable + Role.Checkbox 提供真正的复选框语义：
+            // 读屏会念出"复选框，已选中/未选中"，自绘方块本身不具备任何无障碍信息。
+            .toggleable(
+                value = selected,
                 enabled = onToggleSelection != null,
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            ) { onToggleSelection?.invoke() },
+                role = Role.Checkbox,
+                onValueChange = { onToggleSelection?.invoke() }
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
