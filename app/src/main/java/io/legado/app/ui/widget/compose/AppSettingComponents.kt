@@ -63,6 +63,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -381,6 +383,9 @@ fun AppManagementListRow(
                     .widthIn(min = 0.dp)
                     // 把标题与副标题合成一个无障碍节点，避免读屏在一行里反复停住
                     .semantics(mergeDescendants = true) {
+                        if (selectionVisible) {
+                            this.stateDescription = if (selected) "已选中" else "未选中"
+                        }
                         if (rowClick != null) {
                             this.onClick(label = title) {
                                 rowClick()
@@ -421,9 +426,11 @@ fun AppManagementListRow(
             onEdit?.let {
                 AppManagementIconAction(
                     iconRes = R.drawable.ic_edit,
-                    contentDescription = stringResource(R.string.edit),
+                    contentDescription = null,
                     tint = palette.settings.primaryText,
-                    onClick = it
+                    onClick = it,
+                    // 编辑入口已由整行单击提供，这里不再单独占一个读屏焦点
+                    modifier = Modifier.clearAndSetSemantics {}
                 )
             }
             if (moreActions.isNotEmpty()) {
@@ -515,7 +522,10 @@ private fun AppManagementSelectionSlot(
                 selected = selected,
                 palette = palette,
                 onToggleSelection = onToggleSelection.takeIf { visible },
-                modifier = Modifier.graphicsLayer {
+                // 方块只做视觉提示，不再单独占一个焦点；选中状态由整行朗读
+                modifier = Modifier
+                    .clearAndSetSemantics {}
+                    .graphicsLayer {
                     alpha = if (animated) progress else 1f
                     translationX = if (animated) (1f - progress) * -8.dp.toPx() else 0f
                 }

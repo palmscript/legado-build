@@ -679,8 +679,14 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             AppManagementMenuAction(getString(R.string.import_by_qr_code)) {
                 qrResult.launch()
             },
-            AppManagementMenuAction(getString(R.string.group_sources_by_domain)) {
+            AppManagementMenuAction(
+                text = getString(R.string.group_sources_by_domain),
+                checked = groupSourcesByDomain
+            ) {
                 setGroupSourcesByDomain(!groupSourcesByDomain)
+                toastOnUi(
+                    if (groupSourcesByDomain) "已开启按域名分组显示" else "已关闭按域名分组显示"
+                )
             },
             AppManagementMenuAction(getString(R.string.help)) {
                 showHelp("SourceMBookHelp")
@@ -1293,6 +1299,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 )
             }
             add(AppManagementMenuAction(getString(R.string.search)) { searchBook(bookSource) })
+            // 行内编辑图标已不再占用读屏焦点，编辑入口在这里补一条
+            add(AppManagementMenuAction(getString(R.string.edit)) { edit(bookSource) })
             add(AppManagementMenuAction("校验此书源") { checkSingleSource(bookSource) })
             add(AppManagementMenuAction(getString(R.string.debug)) { debug(bookSource) })
             add(

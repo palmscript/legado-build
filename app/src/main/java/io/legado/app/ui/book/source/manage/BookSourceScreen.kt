@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -122,11 +123,13 @@ internal fun BookSourceScreen(
                     itemRow(source) {
                         Icon(
                             painter = painterResource(R.drawable.ic_drag_handle),
-                            contentDescription = stringResource(R.string.sort),
+                            // 手柄只用于拖动，不给它无障碍语义，避免读屏在每行多停一次
+                            contentDescription = null,
                             tint = palette.settings.secondaryText,
                             modifier = Modifier
                                 .padding(end = 6.dp)
                                 .size(22.dp)
+                                .clearAndSetSemantics {}
                                 .draggableHandle(
                                     onDragStopped = { onReorder(orderedSources) }
                                 )
