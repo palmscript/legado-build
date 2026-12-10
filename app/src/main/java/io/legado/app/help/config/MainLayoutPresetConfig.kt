@@ -19,16 +19,16 @@ object MainLayoutPresetConfig {
     private val validPresets = setOf(PRESET_DEFAULT, PRESET_REGULAR, PRESET_SIDEBAR)
 
     fun currentPreset(): String {
-        return appCtx.getPrefString(PreferKey.mainLayoutPreset, PRESET_DEFAULT)
+        return appCtx.getPrefString(PreferKey.mainLayoutPreset, PRESET_REGULAR)
             ?.takeIf { it in validPresets }
-            ?: PRESET_DEFAULT
+            ?: PRESET_REGULAR
     }
 
     fun defaultBottomLayoutMode(): String {
         return when (currentPreset()) {
             PRESET_REGULAR -> "standard"
             PRESET_SIDEBAR -> "sidebar"
-            else -> "floating"
+            else -> "standard"
         }
     }
 
@@ -58,7 +58,7 @@ object MainLayoutPresetConfig {
         val bottomLayoutMode = when (nextPreset) {
             PRESET_REGULAR -> "standard"
             PRESET_SIDEBAR -> "sidebar"
-            else -> "floating"
+            else -> "standard"
         }
         context.putPrefString(PreferKey.mainLayoutPreset, nextPreset)
         context.putPrefString(PreferKey.defaultTopBarStyle, topBarStyle)

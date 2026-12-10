@@ -2212,9 +2212,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     var bottomBarEffectMode: String
-        get() = appCtx.getPrefString(PreferKey.bottomBarEffectMode, "glass")
+        get() = appCtx.getPrefString(PreferKey.bottomBarEffectMode, "solid")
             ?.takeIf { it in setOf("glass", "frosted", "solid") }
-            ?: "glass"
+            ?: "solid"
         set(value) {
             appCtx.putPrefString(
                 PreferKey.bottomBarEffectMode,
@@ -2223,9 +2223,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     var bottomBarLayoutMode: String
-        get() = appCtx.getPrefString(PreferKey.bottomBarLayoutMode, "floating")
+        get() = appCtx.getPrefString(PreferKey.bottomBarLayoutMode, "standard")
             ?.takeIf { it in setOf("floating", "sidebar", "standard") }
-            ?: "floating"
+            ?: "standard"
         set(value) {
             appCtx.putPrefString(
                 PreferKey.bottomBarLayoutMode,
