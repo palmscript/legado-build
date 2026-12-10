@@ -26,6 +26,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -285,6 +290,12 @@ private fun AppManagementSelectionBottomBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val allSelected = totalCount > 0 && selectedCount >= totalCount
+            // 数字连着念会被读屏拆成一位一位，这里直接给一句完整的话当播报内容
+            val spokenText = if (allSelected) {
+                "已选 $selectedCount 条，共 $totalCount 条，点一下取消全选"
+            } else {
+                "已选 $selectedCount 条，共 $totalCount 条，点一下全选"
+            }
             Text(
                 text = if (allSelected) {
                     "取消全选（$selectedCount/$totalCount）"
@@ -300,31 +311,42 @@ private fun AppManagementSelectionBottomBar(
                 modifier = Modifier
                     .weight(1f)
                     .clickable(enabled = onSelectAll != null) { onSelectAll?.invoke() }
+                    .clearAndSetSemantics {
+                        contentDescription = spokenText
+                        role = Role.Button
+                        onClick {
+                            onSelectAll?.invoke()
+                            onSelectAll != null
+                        }
+                    }
                     .padding(vertical = 9.dp)
             )
-            onInvertSelection?.let {
-                CompactSelectionButton(
-                    text = stringResource(R.string.revert_selection),
-                    palette = palette,
-                    onClick = it
-                )
-            }
-            mainAction?.let { action ->
-                Spacer(modifier = Modifier.width(6.dp))
-                CompactSelectionButton(
-                    text = action.text,
-                    palette = palette,
-                    danger = action.danger,
-                    primary = action.primary,
-                    onClick = action.onClick
-                )
-            }
-            if (moreActions.isNotEmpty()) {
-                Spacer(modifier = Modifier.width(4.dp))
-                SelectionMoreMenu(
-                    actions = moreActions,
-                    palette = palette
-                )
+            // 一条都没选的时候，反选和删除既没意义也不该占焦点：直接不渲染
+            if (selectedCount > 0) {
+                onInvertSelection?.let {
+                    CompactSelectionButton(
+                        text = stringResource(R.string.revert_selection),
+                        palette = palette,
+                        onClick = it
+                    )
+                }
+                mainAction?.let { action ->
+                    Spacer(modifier = Modifier.width(6.dp))
+                    CompactSelectionButton(
+                        text = action.text,
+                        palette = palette,
+                        danger = action.danger,
+                        primary = action.primary,
+                        onClick = action.onClick
+                    )
+                }
+                if (moreActions.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SelectionMoreMenu(
+                        actions = moreActions,
+                        palette = palette
+                    )
+                }
             }
         }
     }
@@ -345,8 +367,8 @@ private fun RowScope.CompactSelectionButton(
         primary = primary,
         danger = danger,
         minWidth = 72.dp,
-        minHeight = 34.dp,
-        insidePadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+        minHeight = 44.dp,
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     )
 }
 

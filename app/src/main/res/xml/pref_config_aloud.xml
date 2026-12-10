@@ -200,15 +200,6 @@
             app:MinValue="0"
             app:iconSpaceReserved="false" />
 
-        <io.legado.app.lib.prefs.NameListPreference
-            android:defaultValue="off"
-            android:entries="@array/read_aloud_tone_title"
-            android:entryValues="@array/read_aloud_tone_value"
-            android:key="readAloudTonePreset"
-            android:summary="实验功能：只对在线合成（HTTP 朗读）生效，系统语音不受影响"
-            android:title="听感调节（测试）"
-            app:iconSpaceReserved="false" />
-
         <io.legado.app.lib.prefs.SwitchPreference
             android:defaultValue="true"
             android:key="readAloudSpeakerLoudnessEnabled"

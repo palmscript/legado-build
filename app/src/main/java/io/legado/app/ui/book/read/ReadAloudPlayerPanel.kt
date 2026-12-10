@@ -92,6 +92,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
@@ -4549,10 +4551,16 @@ private fun MinimalProgress(
             .coerceIn(0f, 1f)
     }
     val progress = draggingProgress ?: state.progress
+    val totalParagraphs = state.paragraphCount
+    val currentParagraph = if (totalParagraphs > 1) {
+        (progress.coerceIn(0f, 1f) * (totalParagraphs - 1)).roundToInt() + 1
+    } else {
+        1
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(44.dp)
     ) {
         Slider(
             value = progress.coerceIn(0f, 1f),
@@ -4564,8 +4572,11 @@ private fun MinimalProgress(
             enabled = state.paragraphCount > 1,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
-                .clip(actionShape),
+                .height(40.dp)
+                .clip(actionShape)
+                .semantics {
+                    contentDescription = "朗读进度，第 $currentParagraph 段，共 $totalParagraphs 段"
+                },
             colors = SliderDefaults.colors(
                 thumbColor = colors.primaryText,
                 activeTrackColor = colors.primaryText,

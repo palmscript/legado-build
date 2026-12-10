@@ -74,6 +74,7 @@ enum class ReadAloudConfigGroup(
             PreferKey.pauseReadAloudWhilePhoneCalls,
             PreferKey.readAloudWakeLock,
             PreferKey.showReadAloudFloatingBall,
+            PreferKey.readAloudTonePreset,
             KEY_MEDIA_BUTTON_PER_NEXT
         )
     ),
@@ -328,6 +329,7 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 PreferKey.aiReadAloudBgmVolume,
                 PreferKey.aiReadAloudSfxVolume,
                 PreferKey.readAloudSpeakerLoudnessEnabled,
+                PreferKey.readAloudTonePreset,
                 PreferKey.readAloudTargetVoiceVolume,
                 PreferKey.readAloudMaxSpeakerGain,
                 PreferKey.readAloudNarratorBaseGain -> {
@@ -389,6 +391,13 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     checked = booleanSetting(PreferKey.showReadAloudFloatingBall, true),
                     onCheckedChange = ::setReadAloudFloatingBallEnabled
                 ),
+                choice(
+                    key = PreferKey.readAloudTonePreset,
+                    title = "听感调节（测试）",
+                    entriesRes = R.array.read_aloud_tone_title,
+                    valuesRes = R.array.read_aloud_tone_value,
+                    selectedValue = AppConfig.readAloudTonePreset
+                ).copy(summary = "只对在线合成生效，系统语音不受影响"),
                 switch(
                     key = KEY_MEDIA_BUTTON_PER_NEXT,
                     title = getString(R.string.pref_media_button_per_next),

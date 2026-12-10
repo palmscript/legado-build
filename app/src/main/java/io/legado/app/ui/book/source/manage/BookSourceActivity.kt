@@ -1,6 +1,8 @@
 package io.legado.app.ui.book.source.manage
 
+import android.app.AlertDialog
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
@@ -8,6 +10,10 @@ import android.view.SubMenu
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
@@ -115,6 +121,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import io.legado.app.ui.association.BatchBookSourceImporter
+import io.legado.app.ui.association.ImportCancelledException
 import kotlinx.coroutines.launch
 
 /**
@@ -185,13 +192,30 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         }
     }
 
+    // 批量导入进度对话框的状态：进度条报文件数，文字报条数，各占一个焦点
+    private var importProgressDialog: AlertDialog? = null
+    private var importProgressBarView: ProgressBar? = null
+    private var importProgressDetailView: TextView? = null
+    @Volatile private var importFileTotal = 0
+    @Volatile private var importFileIndex = 0
+    @Volatile private var importFileName = ""
+    @Volatile private var importParsedInFile = 0
+    @Volatile private var importFileEstimate: Int? = null
+    private var lastProgressPaintAt = 0L
+
     private fun importMultipleSourceFiles(uris: List<Uri>) {
         if (ImportResultStore.isRunning) {
             toastOnUi("上一批导入还在进行，等它结束再开新的一批")
             return
         }
+        ImportResultStore.clearCancel()
         ImportResultStore.setRunning(true)
-        toastOnUi("开始导入 ${uris.size} 个文件，后台进行，可以退出本页，结果会留着")
+        importFileTotal = uris.size
+        importFileIndex = 0
+        importFileName = ""
+        importParsedInFile = 0
+        importFileEstimate = null
+        showImportProgressDialog(uris.size)
         // 导入挂在应用级作用域：页面被关掉不会中断，结果先写盘
         (application as App).appScope.launch {
             val startedAt = System.currentTimeMillis()
@@ -199,6 +223,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             var totalParsed = 0
             var totalAdded = 0
             var totalUpdated = 0
+            var interrupted = false
             try {
                 uris.forEachIndexed { index, uri ->
                     val fileStart = System.currentTimeMillis()
@@ -207,8 +232,24 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     }.getOrNull()
                         ?: uri.lastPathSegment?.substringAfterLast('/')
                         ?: "文件${index + 1}"
+                    importFileIndex = index + 1
+                    importFileName = name
+                    importParsedInFile = 0
+                    importFileEstimate = null
+                    updateImportProgressUi(force = true)
+                    // 先扫一遍原始字节拿条数分母，代价远小于解析，换来"第 424 条，3424 条"的后半截
+                    importFileEstimate = runCatching {
+                        BatchBookSourceImporter.estimateSourceCount(applicationContext, uri)
+                    }.getOrNull()
+                    updateImportProgressUi(force = true)
                     try {
-                        val summary = BatchBookSourceImporter.importFromUri(applicationContext, uri)
+                        val summary = BatchBookSourceImporter.importFromUri(
+                            applicationContext, uri
+                        ) { parsed, sourceName ->
+                            importParsedInFile = parsed
+                            if (sourceName.isNotBlank()) importFileName = sourceName
+                            updateImportProgressUi()
+                        }
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
@@ -219,6 +260,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         if (summary.errors.isNotEmpty()) {
                             sb.appendLine("    失败：" + summary.errors.take(5).joinToString("；"))
                         }
+                    } catch (e: ImportCancelledException) {
+                        throw e
                     } catch (e: Exception) {
                         sb.appendLine("【${index + 1}】$name：导入失败，${e.localizedMessage}")
                     }
@@ -227,42 +270,182 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             "${System.currentTimeMillis() - fileStart}ms"
                     )
                 }
+            } catch (e: ImportCancelledException) {
+                interrupted = true
+                sb.appendLine(
+                    "【$importFileIndex】$importFileName：已取消，" +
+                        "停在已解析 $importParsedInFile 条"
+                )
+                AppLog.put(
+                    "批量导入被取消：中断于第 $importFileIndex/${uris.size} 个文件，" +
+                        "$importFileName，第 $importParsedInFile 条"
+                )
+            } finally {
+                ImportResultStore.setRunning(false)
+                ImportResultStore.clearCancel()
+            }
+            if (interrupted) {
                 sb.insert(
                     0,
-                    "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，更新 $totalUpdated\n\n"
+                    "已取消：中断于第 $importFileIndex/${uris.size} 个文件，" +
+                        "$importFileName，第 $importParsedInFile 条\n" +
+                        "已导入 $totalAdded 条，已解析 $totalParsed 条\n\n"
                 )
-                ImportResultStore.saveResult(sb.toString())
+            } else {
+                sb.insert(
+                    0,
+                    "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，" +
+                        "更新 $totalUpdated\n\n"
+                )
+            }
+            ImportResultStore.saveResult(sb.toString())
+            if (!interrupted) {
                 AppLog.put(
                     "批量导入完成：${uris.size} 个文件，新增 $totalAdded 条，总耗时" +
                         "${System.currentTimeMillis() - startedAt}ms"
                 )
-            } finally {
-                ImportResultStore.setRunning(false)
             }
             withContext(Dispatchers.Main) {
+                dismissImportProgressDialog()
                 if (isFinishing || isDestroyed) {
                     // 页面已经关了：结果留在文件里，下次进来自动弹
                     return@withContext
                 }
                 refreshBookSources()
-                showImportResultDialog(sb.toString(), totalAdded)
+                showImportResultDialog(sb.toString(), totalAdded, cancelled = interrupted)
             }
         }
+    }
+
+    private fun showImportProgressDialog(fileCount: Int) {
+        dismissImportProgressDialog()
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        val pad24 = (24 * density).toInt()
+        val pad14 = (14 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad24, pad14, pad24, 0)
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = fileCount.coerceAtLeast(1)
+            progress = 0
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "导入进度，还没开始，共 $fileCount 个文件"
+        }
+        val detail = TextView(this).apply {
+            text = "准备中"
+            textSize = 16f
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            setPadding(0, pad14, 0, 0)
+        }
+        container.addView(
+            bar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (12 * density).toInt()
+            )
+        )
+        container.addView(
+            detail,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("正在导入书源")
+            .setView(container)
+            .setNegativeButton("取消导入", null)
+            .create()
+        // 自己接管点击：默认行为是点完就关框，那样看不到"正在停止"
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+                ImportResultStore.requestCancel()
+                detail.text = "正在停止，等这一批写完"
+            }
+        }
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnCancelListener {
+            // 按返回只是关掉进度框，导入照旧在后台跑，不拦返回键
+            toastOnUi("导入还在后台继续，跑完回书源页会给结果")
+        }
+        dialog.show()
+        importProgressDialog = dialog
+        importProgressBarView = bar
+        importProgressDetailView = detail
+    }
+
+    private fun updateImportProgressUi(force: Boolean = false) {
+        val fileIndex = importFileIndex
+        val fileTotal = importFileTotal
+        val name = importFileName.ifBlank { "未命名文件" }
+        val parsed = importParsedInFile
+        val estimate = importFileEstimate
+        val detailText = if (estimate != null && estimate > 0 && fileIndex > 0 && parsed > 0) {
+            "$name，第 $parsed 条，$estimate 条"
+        } else if (parsed > 0) {
+            "$name，第 $parsed 条"
+        } else if (fileIndex > 0) {
+            "第 $fileIndex 个文件：$name，准备中"
+        } else {
+            "准备中"
+        }
+        val barText = if (fileTotal > 0 && fileIndex > 0) {
+            "导入进度，第 $fileIndex 个文件，共 $fileTotal 个文件"
+        } else {
+            "导入进度，共 $fileTotal 个文件"
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastProgressPaintAt < 250) return
+        lastProgressPaintAt = now
+        runOnUiThread {
+            val bar = importProgressBarView
+            val text = importProgressDetailView
+            if (bar != null) {
+                bar.max = fileTotal.coerceAtLeast(1)
+                bar.progress = fileIndex
+                if (bar.contentDescription != barText) bar.contentDescription = barText
+            }
+            if (text != null && text.text.toString() != detailText) {
+                text.text = detailText
+            }
+        }
+    }
+
+    private fun dismissImportProgressDialog() {
+        runCatching { importProgressDialog?.dismiss() }
+        importProgressDialog = null
+        importProgressBarView = null
+        importProgressDetailView = null
     }
 
     /**
      * 结果框只在页面存活时弹；关框即清掉未读标记，避免下次进来重复打扰。
      */
-    private fun showImportResultDialog(result: String, added: Int, fromPending: Boolean = false) {
+    private fun showImportResultDialog(
+        result: String,
+        added: Int,
+        fromPending: Boolean = false,
+        cancelled: Boolean = false
+    ) {
         showComposeTextInputDialog(
-            title = if (fromPending) "上次的批量导入结果" else "批量导入结果",
+            title = when {
+                fromPending -> "上次的批量导入结果"
+                cancelled -> "批量导入已取消"
+                else -> "批量导入结果"
+            },
             hint = "结果",
             initialValue = result,
             readOnly = true,
             onPositive = {
                 ImportResultStore.clear()
                 window.decorView.announceForAccessibility(
-                    "导入完成，共新增 $added 条。点右上角「更多」，可选「校验全部书源」或「进入多选并全选」"
+                    if (cancelled) {
+                        "导入已取消，已导入 $added 条，中断位置在结果里"
+                    } else {
+                        "导入完成，共新增 $added 条。点右上角「更多」，可选「校验全部书源」或「进入多选并全选」"
+                    }
                 )
             }
         )
@@ -1465,6 +1648,14 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     override fun onDestroy() {
+        dismissImportProgressDialog()
+        if (ImportResultStore.isRunning) {
+            Toast.makeText(
+                applicationContext,
+                "导入仍在后台继续，跑完回书源页会给结果",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         AppLog.put(
             "书源页销毁：isFinishing=$isFinishing " +
                 "isChangingConfigurations=$isChangingConfigurations " +

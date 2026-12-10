@@ -14,6 +14,19 @@ object ImportResultStore {
 
     private val running = AtomicBoolean(false)
 
+    /** 用户点了「取消导入」：导入循环在同一条协程里自查，不靠别的手段打断 */
+    private val cancelRequested = AtomicBoolean(false)
+
+    val isCancelRequested: Boolean get() = cancelRequested.get()
+
+    fun requestCancel() {
+        cancelRequested.set(true)
+    }
+
+    fun clearCancel() {
+        cancelRequested.set(false)
+    }
+
     /** 是否有一批导入正在跑（用于暂停列表的全量刷新） */
     val isRunning: Boolean get() = running.get()
 

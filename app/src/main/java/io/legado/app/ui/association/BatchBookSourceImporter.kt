@@ -10,6 +10,7 @@ import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.decompressed
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.ui.book.source.manage.ImportResultStore
 import io.legado.app.utils.GSON
 import io.legado.app.utils.inputStream
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,9 @@ data class BatchImportSummary(
         }
     }
 }
+
+/** 用户在进度对话框里点了取消 */
+class ImportCancelledException : Exception("批量导入被用户取消")
 
 /**
  * 流式批量导入：逐条解析、分批入库，避免一次性把全部书源读进内存导致 OOM。
@@ -92,10 +96,57 @@ object BatchBookSourceImporter {
         }
     }
 
+    /**
+     * 预估一个文件里有多少条书源：只扫原始字节找 "bookSourceUrl"，不解析 JSON。
+     * 解析本身是 CPU 重活，这一步只是顺序读，代价远小于解析，能换来进度对话框的分母。
+     * 预估失败（网络流、格式异常）时返回 null，界面就只报已解析条数。
+     */
+    suspend fun estimateSourceCount(context: Context, uri: Uri): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = "\"bookSourceUrl\"".toByteArray(Charsets.UTF_8)
+            var count = 0
+            uri.inputStream(context).getOrThrow().use { input ->
+                val buf = ByteArray(1 shl 16)
+                var carry = ByteArray(0)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    val chunk = ByteArray(carry.size + read)
+                    System.arraycopy(carry, 0, chunk, 0, carry.size)
+                    System.arraycopy(buf, 0, chunk, carry.size, read)
+                    var i = 0
+                    val limit = chunk.size - key.size
+                    while (i <= limit) {
+                        var matched = true
+                        var j = 0
+                        while (j < key.size) {
+                            if (chunk[i + j] != key[j]) {
+                                matched = false
+                                break
+                            }
+                            j++
+                        }
+                        if (matched) {
+                            count++
+                            i += key.size
+                        } else {
+                            i++
+                        }
+                    }
+                    val keep = minOf(key.size - 1, chunk.size)
+                    carry = chunk.copyOfRange(chunk.size - keep, chunk.size)
+                }
+            }
+            count
+        }.getOrNull()?.takeIf { it > 0 }
+    }
+
     private suspend fun importCore(
         reader: JsonReader,
         onProgress: (Int, String) -> Unit
     ): BatchImportSummary {
+        // 上一批点了取消还没清掉标记时，不要白跑一遍
+        if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
         val localMap = appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
         val options = BookSourceImportOptions(
             keepName = AppConfig.importKeepName,
@@ -158,7 +209,10 @@ object BatchBookSourceImporter {
                 else -> skipped++
             }
             if (pending.size >= BATCH_SIZE) flush()
-            if (total % BATCH_SIZE == 0) onProgress(total, "已解析 $total 条")
+            if (total % BATCH_SIZE == 0) {
+                if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
+                onProgress(total, source.bookSourceName.ifBlank { "未命名书源" })
+            }
         }
 
         var parseError: String? = null
