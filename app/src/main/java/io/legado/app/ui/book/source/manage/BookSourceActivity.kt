@@ -221,7 +221,12 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 hint = "结果",
                 initialValue = sb.toString(),
                 readOnly = true,
-                onPositive = { }
+                onPositive = {
+                    // 关闭结果框即返回列表，此时说出下一步能做什么，避免用户在卡片列表里无处下手
+                    window.decorView.announceForAccessibility(
+                        "导入完成，共新增 $totalAdded 条。点右上角「更多」，可选「校验全部书源」或「进入多选并全选」"
+                    )
+                }
             )
         }
     }
@@ -289,6 +294,17 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             onClick = ::showFilterMenu
                         ),
                         AppManagementAction(
+                            text = "多选并全选",
+                            iconRes = R.drawable.ic_check,
+                            onClick = {
+                                if (sourcesState.isEmpty()) {
+                                    toastOnUi("当前没有书源")
+                                } else {
+                                    selectAll(true)
+                                }
+                            }
+                        ),
+                        AppManagementAction(
                             text = getString(R.string.add_book_source),
                             iconRes = R.drawable.ic_add,
                             onClick = { startActivity<BookSourceEditActivity>() }
@@ -334,7 +350,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         ),
                         AppManagementAction(
                             text = getString(R.string.check_select_source),
-                            onClick = ::checkSource
+                            onClick = { checkSource() }
                         ),
                         AppManagementAction(
                             text = getString(R.string.export_selection),
@@ -587,6 +603,51 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
 
     private fun pageMenuActions(): List<AppManagementMenuAction> {
         return listOf(
+            AppManagementMenuAction("校验全部书源（${sourcesState.size} 条）") {
+                if (sourcesState.isEmpty()) {
+                    toastOnUi("当前没有书源")
+                } else {
+                    checkSource(useAll = true)
+                }
+            },
+            AppManagementMenuAction("导出全部书源") {
+                if (sourcesState.isEmpty()) {
+                    toastOnUi("当前没有书源")
+                } else {
+                    viewModel.saveToFile(
+                        sourcesState,
+                        sourcesState.size,
+                        searchQueryState.value,
+                        sortAscending,
+                        sort
+                    ) { file, name ->
+                        exportDir.launch {
+                            mode = HandleFileContract.EXPORT
+                            fileData = HandleFileContract.FileData(
+                                name,
+                                file,
+                                "application/json"
+                            )
+                        }
+                    }
+                }
+            },
+            // 多选与全选的直达入口，放在菜单最前面几项，读屏不需要往下滑很远才摸得到。
+            AppManagementMenuAction("进入多选并全选") {
+                if (sourcesState.isEmpty()) {
+                    toastOnUi("当前没有书源")
+                } else {
+                    selectAll(true)
+                }
+            },
+            AppManagementMenuAction("取消选择") {
+                if (selectedUrls.value.isEmpty()) {
+                    toastOnUi("当前没有选中的书源")
+                } else {
+                    selectAll(false)
+                    toastOnUi("已取消选择")
+                }
+            },
             AppManagementMenuAction(getString(R.string.import_local)) {
                 importDoc.launch {
                     mode = HandleFileContract.FILE
@@ -601,26 +662,6 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     exportCheckResult.launch("书源校验结果.txt")
                 } else {
                     toastOnUi("还没有校验记录，先跑一次书源校验")
-                }
-            },
-            AppManagementMenuAction("进入多选并全选") {
-                // 新版界面把多选入口藏在长按里，读屏下不便操作，这里给一个直达入口
-                selectAll(true)
-                toastOnUi("已选中 ${selectedUrls.value.size} 个书源，可点「校验选中的书源」或「删除」")
-            },
-            AppManagementMenuAction("取消选择") {
-                if (selectedUrls.value.isEmpty()) {
-                    toastOnUi("当前没有选中的书源")
-                } else {
-                    selectAll(false)
-                    toastOnUi("已取消选择")
-                }
-            },
-            AppManagementMenuAction("校验选中的书源") {
-                if (selectedUrls.value.isEmpty()) {
-                    toastOnUi("先选书源，可点菜单里的「进入多选并全选」")
-                } else {
-                    checkSource()
                 }
             },
             AppManagementMenuAction(getString(R.string.import_on_line)) {
@@ -920,7 +961,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         }
     }
 
-    private fun checkSource() {
+    private fun checkSource(useAll: Boolean = false) {
         showComposeTextInputDialog(
             title = getString(R.string.search_book_key),
             hint = "search word",
@@ -931,7 +972,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 if (text.isNotEmpty()) {
                     CheckSource.keyword = text
                 }
-                val selectItems = getSelectedSources()
+                // useAll=true 时直接校验当前列表的全部书源，不要求先做多选。
+                val selectItems = if (useAll) sourcesState else getSelectedSources()
                 CheckSource.start(this@BookSourceActivity, selectItems)
                 val currentItems = sourcesState
                 val firstItem = currentItems.indexOf(selectItems.firstOrNull())
