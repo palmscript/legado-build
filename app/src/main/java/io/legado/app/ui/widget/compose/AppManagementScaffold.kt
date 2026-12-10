@@ -290,7 +290,7 @@ private fun AppManagementSelectionBottomBar(
                     "取消全选（$selectedCount/$totalCount）"
                 } else {
                     stringResource(R.string.select_all_count, selectedCount, totalCount)
-                }
+                },
                 color = palette.settings.bottomBarText,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
