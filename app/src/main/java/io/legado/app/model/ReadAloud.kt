@@ -38,6 +38,12 @@ object ReadAloud {
                 ?: appDb.httpTTSDao.all.firstOrNull()
             return HttpReadAloudService::class.java
         }
+        if (route.engineType == SpeechRoute.ENGINE_SYSTEM && AppConfig.sysVoiceEnhance) {
+            // 系统语音增强：系统引擎也走自播服务，先合成到文件再由我们播放，
+            // 只有这样语速倍速、频段调节和通道选择才对系统语音生效。
+            httpTTS = null
+            return HttpReadAloudService::class.java
+        }
         if (ttsEngine.isNullOrBlank() || route.engineType == SpeechRoute.ENGINE_SYSTEM) {
             return TTSReadAloudService::class.java
         }

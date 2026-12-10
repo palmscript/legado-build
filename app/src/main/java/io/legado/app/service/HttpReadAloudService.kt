@@ -118,8 +118,29 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
     private val exoPlayer: ExoPlayer by lazy {
-        ExoPlayer.Builder(this, renderersFactory).build()
+        ExoPlayer.Builder(this, renderersFactory).build().apply {
+            val accessibility = AppConfig.readAloudAudioChannel == "accessibility"
+            setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(
+                        if (accessibility) C.USAGE_ASSISTANCE_ACCESSIBILITY
+                        else C.USAGE_MEDIA
+                    )
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
+                // 无障碍通道不抢焦点：抢了会压低对讲、通知这些本该随时能听见的声音
+                !accessibility
+            )
+            appliedSpeed = readAloudSpeedFactor()
+            setPlaybackSpeed(appliedSpeed)
+        }
     }
+
+    private var appliedSpeed = 1f
+
+    /** 语速倍速档位：0 档=1.0 倍，每档加 0.5，最高 3.0 */
+    private fun readAloudSpeedFactor(): Float =
+        1.0f + 0.5f * AppConfig.readAloudSpeedBoost.coerceIn(0, 4)
     private val ttsFolderPath: String by lazy {
         cacheDir.absolutePath + File.separator + "httpTTS" + File.separator
     }
@@ -289,8 +310,18 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun applySpeakerVolume(cueIndex: Int = nowSpeak) {
         exoPlayer.volume = 1f
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
-        // 听感调节只作用在自播链路上：系统语音库的声音不经过这里
+        // 听感与频段只作用在自播链路上：直通系统语音库的声音不经过这里
         loudnessAudioProcessor.setTone(AppConfig.readAloudTonePreset)
+        loudnessAudioProcessor.setBandOffsets(
+            AppConfig.readAloudToneLow - 6f,
+            AppConfig.readAloudToneMid - 6f,
+            AppConfig.readAloudToneHigh - 6f
+        )
+        val speed = readAloudSpeedFactor()
+        if (speed != appliedSpeed) {
+            appliedSpeed = speed
+            exoPlayer.setPlaybackSpeed(speed)
+        }
     }
 
     override fun onReadAloudAudioConfigChanged() {

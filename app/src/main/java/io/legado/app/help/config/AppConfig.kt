@@ -1276,6 +1276,39 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
      * 朗读听感预设：off/warm/bright/clear
      * 只在自播链路（HTTP 朗读）生效，系统语音库不经过这里。
      */
+    /**
+     * 系统语音增强：把系统语音引擎改成“合成到文件 + 自播”，
+     * 这样才能在播放端做语速倍速、频段调节和通道选择。
+     */
+    var sysVoiceEnhance: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.sysVoiceEnhance, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.sysVoiceEnhance, value)
+
+    /** 语速倍速档位：0=1.0 倍，1=1.5，2=2.0，3=2.5，4=3.0 */
+    var readAloudSpeedBoost: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudSpeedBoost, 0)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudSpeedBoost, value.coerceIn(0, 4))
+
+    /** 低频（300Hz 以下）增益偏移，0..12 对应 -6..+6 dB */
+    var readAloudToneLow: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudToneLow, 6)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudToneLow, value.coerceIn(0, 12))
+
+    /** 中频（1~2kHz）增益偏移，0..12 对应 -6..+6 dB */
+    var readAloudToneMid: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudToneMid, 6)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudToneMid, value.coerceIn(0, 12))
+
+    /** 高频（3kHz 以上）增益偏移，0..12 对应 -6..+6 dB */
+    var readAloudToneHigh: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudToneHigh, 6)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudToneHigh, value.coerceIn(0, 12))
+
+    /** 朗读音频通道：media 走媒体音量，accessibility 走无障碍音量 */
+    var readAloudAudioChannel: String
+        get() = appCtx.getPrefString(PreferKey.readAloudAudioChannel, "media") ?: "media"
+        set(value) = appCtx.putPrefString(PreferKey.readAloudAudioChannel, value)
+
     var readAloudTonePreset: String
         get() = appCtx.getPrefString(PreferKey.readAloudTonePreset, "off") ?: "off"
         set(value) = appCtx.putPrefString(PreferKey.readAloudTonePreset, value)

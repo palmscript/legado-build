@@ -23,6 +23,32 @@
         <item>清晰</item>
     </string-array>
 
+    <string-array name="read_aloud_speed_boost_title">
+        <item>1.0 倍（不加速）</item>
+        <item>1.5 倍</item>
+        <item>2.0 倍</item>
+        <item>2.5 倍</item>
+        <item>3.0 倍</item>
+    </string-array>
+
+    <string-array name="read_aloud_speed_boost_value">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+    </string-array>
+
+    <string-array name="read_aloud_channel_title">
+        <item>媒体通道</item>
+        <item>无障碍通道</item>
+    </string-array>
+
+    <string-array name="read_aloud_channel_value">
+        <item>media</item>
+        <item>accessibility</item>
+    </string-array>
+
     <string-array name="read_aloud_tone_value">
         <item>off</item>
         <item>warm</item>
