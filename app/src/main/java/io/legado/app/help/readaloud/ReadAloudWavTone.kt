@@ -100,11 +100,11 @@ object ReadAloudWavTone {
             frame++
             channel = (channel + 1) % format.channels
         }
-        // 峰值超过满刻度就统一下压，宁可整体小一点，也不让喇叭破音
-        val scale = if (peak > 1f) 0.98f / peak else 1f
+        // 只在峰值处软膝，不再整段下压：整段下压会把刚加上的低频按回去，
+        // 听到的就是“声音变小、低频没出来、发闷”。
         index = format.dataOffset
         for (i in 0 until frames) {
-            val value = (softKnee(out[i] * scale) * 32767f).toInt()
+            val value = (softKnee(out[i]) * 32767f).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             if (index + 1 < bytes.size) {
                 bytes[index] = (value and 0xFF).toByte()
@@ -115,12 +115,12 @@ object ReadAloudWavTone {
         lastPeak = peak
     }
 
-    /** 0.95 以下原样保留，之上用软膝压到 1.0 以内，不做硬裁 */
+    /** 0.99 以下原样保留，之上用软膝压到 1.0 以内，不做硬裁 */
     private fun softKnee(value: Float): Float {
         val abs = kotlin.math.abs(value)
-        if (abs <= 0.95f) return value
+        if (abs <= 0.99f) return value
         val sign = if (value < 0f) -1f else 1f
-        val limited = 0.95f + 0.05f * kotlin.math.tanh(((abs - 0.95f) / 0.05f).toDouble()).toFloat()
+        val limited = 0.99f + 0.01f * kotlin.math.tanh(((abs - 0.99f) / 0.01f).toDouble()).toFloat()
         return sign * limited
     }
 

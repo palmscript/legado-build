@@ -313,8 +313,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun applySpeakerVolume(cueIndex: Int = nowSpeak) {
         exoPlayer.volume = 1f
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
-        // 听感与频段只作用在自播链路上：直通系统语音库的声音不经过这里
-        loudnessAudioProcessor.setTone(AppConfig.readAloudTonePreset)
+        // 听感与频段只作用在一层：系统语音增强时文件层已经处理过 wav，
+        // 播放端再来一遍就是叠两次，低频被压两遍、谐波加两层，听起来更闷更破。
+        val tone = if (ReadAloud.httpTTS == null) "original" else AppConfig.readAloudTonePreset
+        loudnessAudioProcessor.setTone(tone)
         val speed = readAloudSpeedFactor()
         if (speed != appliedSpeed) {
             appliedSpeed = speed

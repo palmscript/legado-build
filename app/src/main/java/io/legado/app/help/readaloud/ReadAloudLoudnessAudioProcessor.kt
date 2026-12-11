@@ -89,10 +89,10 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
 
     private fun softLimit(value: Float): Float {
         val absValue = abs(value)
-        if (absValue <= 0.98f) return value
+        if (absValue <= 0.99f) return value
         val sign = if (value < 0f) -1f else 1f
-        val excess = absValue - 0.98f
-        val limited = 0.98f + (0.02f * tanh((excess / 0.02f).toDouble()).toFloat())
+        val excess = absValue - 0.99f
+        val limited = 0.99f + (0.01f * tanh((excess / 0.01f).toDouble()).toFloat())
         return sign * limited.coerceAtMost(1f)
     }
 }
