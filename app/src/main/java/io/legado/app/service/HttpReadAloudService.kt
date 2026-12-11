@@ -146,10 +146,32 @@ class HttpReadAloudService : BaseReadAloudService(),
     /** 语速倍速档位：0 档=1.0 倍，每档加 0.5，最高 3.0 */
     private fun readAloudSpeedFactor(): Float =
         1.0f + 0.5f * AppConfig.readAloudSpeedBoost.coerceIn(0, 4)
-    private val ttsFolderPath: String by lazy {
-        // 按听感档位分目录：换了档位就是另一批文件，不会拿旧处理结果冒充新档位
-        cacheDir.absolutePath + File.separator + "httpTTS" + File.separator +
-            AppConfig.readAloudTonePreset + File.separator
+
+    private companion object {
+        /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
+        const val TONE_CACHE_VERSION = "tone-v15"
+    }
+    /**
+     * 听感处理结果的目录。
+     *
+     * 目录按“调参版本 + 听感档位”分开：这里存的是处理过的 PCM 音频，文件一旦存在
+     * 就不会重新合成，也不会有第二次处理的机会。所以参数一改就必须换目录，
+     * 否则听到的永远是上一个版本处理完的残骸。
+     */
+    @Volatile
+    private var toneCacheRootCleaned = false
+
+    private fun ttsFolderPath(): String {
+        val root = File(cacheDir, "httpTTS")
+        if (!toneCacheRootCleaned) {
+            root.listFiles()?.forEach { child ->
+                if (child.name != TONE_CACHE_VERSION) child.deleteRecursively()
+            }
+            toneCacheRootCleaned = true
+        }
+        val dir = File(File(root, TONE_CACHE_VERSION), AppConfig.readAloudTonePreset)
+        FileUtils.createFolderIfNotExist(dir.absolutePath)
+        return dir.absolutePath + File.separator
     }
     private val cache by lazy {
         SimpleCache(
@@ -977,7 +999,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         route: SpeechRoute
     ): Boolean {
         val file = createSpeakFile(fileName)
-        if (file.exists() && file.length() > 0L) return true
+        if (file.exists() && file.length() > 0L) {
+            // 同版本内的重复句子直接复用，那批文件在生成时就处理过了
+            toneHandledInFile = true
+            return true
+        }
         return runCatching {
             val engine = resolveSystemTtsEngine(route.engineValue)
             val initResult = CompletableDeferred<Int>()
@@ -1073,11 +1099,11 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun hasSpeakFile(name: String): Boolean {
-        return FileUtils.exist("${ttsFolderPath}$name.mp3")
+        return FileUtils.exist("${ttsFolderPath()}$name.mp3")
     }
 
     private fun getSpeakFileAsMd5(name: String): File {
-        return File("${ttsFolderPath}$name.mp3")
+        return File("${ttsFolderPath()}$name.mp3")
     }
 
     private var systemSynthesisFailures = 0
@@ -1097,11 +1123,11 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun createSpeakFile(name: String): File {
-        return FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3")
+        return FileUtils.createFileIfNotExist("${ttsFolderPath()}$name.mp3")
     }
 
     private fun createSpeakFile(name: String, inputStream: InputStream) {
-        FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3").outputStream().use { out ->
+        FileUtils.createFileIfNotExist("${ttsFolderPath()}$name.mp3").outputStream().use { out ->
             inputStream.use {
                 it.copyTo(out)
             }
@@ -1113,7 +1139,7 @@ class HttpReadAloudService : BaseReadAloudService(),
      */
     private fun removeCacheFile() {
         val titleMd5 = MD5Utils.md5Encode16(textChapter.readAloudTitle())
-        FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach {
+        FileUtils.listDirsAndFiles(ttsFolderPath())?.forEach {
             val isSilentSound = it.length() == 2160L
             if ((!it.name.startsWith(titleMd5)
                         && System.currentTimeMillis() - it.lastModified() > 600000)
