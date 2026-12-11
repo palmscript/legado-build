@@ -14,13 +14,24 @@ object ReadAloudWavTone {
     private const val VOICED_CHANNELS = 2
 
     fun applyInPlace(file: File, preset: String): Boolean {
-        if (!file.exists() || file.length() < 44L) return false
+        val label = presetLabel(preset)
+        if (!file.exists() || file.length() < 44L) {
+            ReadAloudToneDiagnostics.record("$label 跳过：合成文件还没落地")
+            return false
+        }
         val profile = ReadAloudTone.profileOf(preset)
-        if (profile.gains.all { it == 0f } && profile.harmonic == 0f) return false
+        if (profile.gains.all { it == 0f } && profile.harmonic == 0f) {
+            ReadAloudToneDiagnostics.record("$label 跳过：原样档不做处理")
+            return false
+        }
         return runCatching {
             val source = file.readBytes()
             val bytes = source.copyOf()
-            val format = parse(bytes) ?: return@runCatching false
+            val format = parse(bytes)
+            if (format == null) {
+                ReadAloudToneDiagnostics.record("$label 跳过：$lastReason")
+                return@runCatching false
+            }
             val filters = Array(minOf(format.channels, VOICED_CHANNELS)) {
                 ReadAloudToneFilter().apply {
                     configure(format.sampleRate)
@@ -29,15 +40,31 @@ object ReadAloudWavTone {
             }
             val peak = process(bytes, format, filters)
             // 处理完发现整段没能量或者数值跑飞，就一个字节都不写，宁可原样播也不静音
-            if (!peak.isFinite() || peak < 1e-4f) return@runCatching false
+            if (!peak.isFinite() || peak < 1e-4f) {
+                ReadAloudToneDiagnostics.record("$label 跳过：处理后整段没有能量")
+                return@runCatching false
+            }
             val temp = File(file.parentFile, file.name + ".tone")
             temp.writeBytes(bytes)
             if (!temp.renameTo(file)) {
                 file.writeBytes(bytes)
                 temp.delete()
             }
+            ReadAloudToneDiagnostics.record(
+                "$label 已处理 峰值" + String.format(java.util.Locale.US, "%.2f", peak) +
+                    " " + format.sampleRate + "赫兹 " + format.channels + "声道"
+            )
             true
         }.getOrDefault(false)
+    }
+
+    private fun presetLabel(preset: String): String = when (preset) {
+        "balanced" -> "温润均衡"
+        "bright" -> "通透高亮"
+        "thick" -> "醇厚饱满"
+        "bass" -> "澎湃低音"
+        "test" -> "自检"
+        else -> "原样"
     }
 
     private class WavFormat(
@@ -47,9 +74,18 @@ object ReadAloudWavTone {
         val channels: Int
     )
 
+    @Volatile
+    private var lastReason = "未知原因"
+
     private fun parse(bytes: ByteArray): WavFormat? {
-        if (bytes.size < 44) return null
-        if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte()) return null
+        if (bytes.size < 44) {
+            lastReason = "文件太短"
+            return null
+        }
+        if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte()) {
+            lastReason = "不是 WAV，可能是引擎直接给了 MP3"
+            return null
+        }
         var offset = 12
         var sampleRate = 0
         var channels = 0
@@ -60,7 +96,10 @@ object ReadAloudWavTone {
         while (offset + 8 <= bytes.size) {
             val id = String(bytes, offset, 4, Charsets.US_ASCII)
             val size = readInt(bytes, offset + 4)
-            if (size < 0) return null
+            if (size < 0) {
+                lastReason = "WAV 块长度异常"
+                return null
+            }
             when (id) {
                 "fmt " -> {
                     if (offset + 24 > bytes.size) return null
@@ -77,9 +116,18 @@ object ReadAloudWavTone {
             if (dataOffset >= 0 && audioFormat != 0) break
             offset += 8 + size + (size and 1)
         }
-        if (dataOffset < 0 || dataLength <= 0) return null
-        if (audioFormat != 1 || bits != 16) return null
-        if (channels !in 1..VOICED_CHANNELS || sampleRate < 8000) return null
+        if (dataOffset < 0 || dataLength <= 0) {
+            lastReason = "没找到音频数据块"
+            return null
+        }
+        if (audioFormat != 1 || bits != 16) {
+            lastReason = "不是 PCM16（格式" + audioFormat + "，" + bits + "位）"
+            return null
+        }
+        if (channels !in 1..VOICED_CHANNELS || sampleRate < 8000) {
+            lastReason = "声道" + channels + "或采样率" + sampleRate + "不支持"
+            return null
+        }
         return WavFormat(dataOffset, dataLength, sampleRate, channels)
     }
 

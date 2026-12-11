@@ -149,7 +149,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private companion object {
         /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
-        const val TONE_CACHE_VERSION = "tone-v15"
+        const val TONE_CACHE_VERSION = "tone-v16"
     }
     /**
      * 听感处理结果的目录。
@@ -1002,6 +1002,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (file.exists() && file.length() > 0L) {
             // 同版本内的重复句子直接复用，那批文件在生成时就处理过了
             toneHandledInFile = true
+            ReadAloudToneDiagnostics.record("缓存复用：${AppConfig.readAloudTonePreset} 这句没有重新合成")
             return true
         }
         return runCatching {
@@ -1050,6 +1051,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     file.exists() && file.length() > 0L
                 if (synthesized) {
                     systemSynthesisFailures = 0
+                    ReadAloudToneDiagnostics.record("合成成功：" + file.length() / 1024 + "KB，准备处理")
                     // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
                     if (ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)) {
                         toneHandledInFile = true
@@ -1114,6 +1116,7 @@ class HttpReadAloudService : BaseReadAloudService(),
      */
     private fun noteSystemSynthesisFailure() {
         systemSynthesisFailures++
+        ReadAloudToneDiagnostics.record("合成失败：语音库没有产出音频，已用静音占位")
         if (systemSynthesisFailures >= 3 && AppConfig.sysVoiceEnhance) {
             systemSynthesisFailures = 0
             AppConfig.sysVoiceEnhance = false
