@@ -22,6 +22,7 @@
         <item>通透高亮</item>
         <item>醇厚饱满</item>
         <item>澎湃低音</item>
+        <item>自检（诊断用）</item>
     </string-array>
 
     <string-array name="read_aloud_speed_boost_title">
@@ -56,6 +57,7 @@
         <item>bright</item>
         <item>thick</item>
         <item>bass</item>
+        <item>test</item>
     </string-array>
 	<string-array name="book_type">
 		<item>Text</item>

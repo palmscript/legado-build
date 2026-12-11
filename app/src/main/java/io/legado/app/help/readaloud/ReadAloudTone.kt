@@ -31,16 +31,21 @@ object ReadAloudTone {
         floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f, 0f
     )
     private val balanced = Profile(
-        floatArrayOf(2f, 2f, 1f, 1f, 0f, 0f, -1f, -1f), 0f, 0f
+        floatArrayOf(0f, 0f, 1f, 2f, 2f, 1f, -2f, -3f), 0f, 0f
     )
     private val bright = Profile(
-        floatArrayOf(-2f, -2f, 0f, 1f, 2f, 2f, 3f, 1f), 0f, 0f
+        floatArrayOf(-2f, -2f, 0f, 2f, 3f, 4f, 3f, 1f), 0f, 0f
     )
     private val thick = Profile(
-        floatArrayOf(4f, 4f, 3f, 1f, 0f, -1f, -2f, -2f), 0.12f, 0f
+        floatArrayOf(3f, 3f, 3f, 3f, 2f, 0f, -2f, -3f), 0f, 0f
     )
     private val bass = Profile(
-        floatArrayOf(6f, 5f, 4f, 2f, 1f, -1f, -3f, -4f), 0.15f, 0f
+        floatArrayOf(4f, 4f, 3f, 2f, 1f, 0f, -3f, -4f), 0f, 0f
+    )
+
+    /** 诊断档：只把 1kHz、2kHz 各抬 12dB，听不出变化就说明处理没落到音频上 */
+    private val test = Profile(
+        floatArrayOf(0f, 0f, 0f, 0f, 12f, 12f, 0f, 0f), 0f, -2f
     )
 
     fun profileOf(preset: String): Profile {
@@ -49,6 +54,7 @@ object ReadAloudTone {
             PRESET_BRIGHT, "clear" -> bright
             PRESET_THICK -> thick
             PRESET_BASS -> bass
+            "test" -> test
             else -> original
         }
     }
