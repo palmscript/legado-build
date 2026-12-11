@@ -149,7 +149,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private companion object {
         /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
-        const val TONE_CACHE_VERSION = "tone-v16"
+        const val TONE_CACHE_VERSION = "tone-v17"
     }
     /**
      * 听感处理结果的目录。
