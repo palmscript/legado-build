@@ -312,11 +312,6 @@ class HttpReadAloudService : BaseReadAloudService(),
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
         // 听感与频段只作用在自播链路上：直通系统语音库的声音不经过这里
         loudnessAudioProcessor.setTone(AppConfig.readAloudTonePreset)
-        loudnessAudioProcessor.setBandOffsets(
-            AppConfig.readAloudToneLow - 6f,
-            AppConfig.readAloudToneMid - 6f,
-            AppConfig.readAloudToneHigh - 6f
-        )
         val speed = readAloudSpeedFactor()
         if (speed != appliedSpeed) {
             appliedSpeed = speed

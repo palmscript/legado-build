@@ -77,9 +77,6 @@ enum class ReadAloudConfigGroup(
             PreferKey.readAloudTonePreset,
             PreferKey.sysVoiceEnhance,
             PreferKey.readAloudSpeedBoost,
-            PreferKey.readAloudToneLow,
-            PreferKey.readAloudToneMid,
-            PreferKey.readAloudToneHigh,
             PreferKey.readAloudAudioChannel,
             KEY_MEDIA_BUTTON_PER_NEXT
         )
@@ -337,9 +334,6 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 PreferKey.readAloudSpeakerLoudnessEnabled,
                 PreferKey.readAloudTonePreset,
                 PreferKey.readAloudSpeedBoost,
-                PreferKey.readAloudToneLow,
-                PreferKey.readAloudToneMid,
-                PreferKey.readAloudToneHigh,
                 PreferKey.readAloudTargetVoiceVolume,
                 PreferKey.readAloudMaxSpeakerGain,
                 PreferKey.readAloudNarratorBaseGain -> {
@@ -407,14 +401,14 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     entriesRes = R.array.read_aloud_tone_title,
                     valuesRes = R.array.read_aloud_tone_value,
                     selectedValue = AppConfig.readAloudTonePreset
-                ).copy(summary = "只对在线合成生效，系统语音不受影响；系统语音需开启下面的增强"),
+                ).copy(summary = "只改音色不做音量增强；系统语音需开启下面的增强"),
                 switch(
                     key = PreferKey.sysVoiceEnhance,
                     title = "系统语音增强（测试）",
                     summary = if (AppConfig.sysVoiceEnhance) {
-                        "系统语音改为合成后自播，倍速与频段调节才会生效"
+                        "系统语音改为合成后自播，倍速与听感调节才会生效"
                     } else {
-                        "开启后系统语音也能用倍速和频段调节，下次开始朗读时生效"
+                        "开启后系统语音也能用倍速和听感调节，下次开始朗读时生效"
                     },
                     checked = AppConfig.sysVoiceEnhance,
                     onCheckedChange = {
@@ -423,30 +417,6 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     }
                 ),
                 speedBoostItem(),
-                slider(
-                    key = PreferKey.readAloudToneLow,
-                    title = "低频（300Hz 以下）",
-                    summary = bandSummary(AppConfig.readAloudToneLow),
-                    value = AppConfig.readAloudToneLow,
-                    range = 0..12,
-                    enabled = AppConfig.sysVoiceEnhance
-                ),
-                slider(
-                    key = PreferKey.readAloudToneMid,
-                    title = "中频（1~2kHz）",
-                    summary = bandSummary(AppConfig.readAloudToneMid),
-                    value = AppConfig.readAloudToneMid,
-                    range = 0..12,
-                    enabled = AppConfig.sysVoiceEnhance
-                ),
-                slider(
-                    key = PreferKey.readAloudToneHigh,
-                    title = "高频（3kHz 以上）",
-                    summary = bandSummary(AppConfig.readAloudToneHigh),
-                    value = AppConfig.readAloudToneHigh,
-                    range = 0..12,
-                    enabled = AppConfig.sysVoiceEnhance
-                ),
                 choice(
                     key = PreferKey.readAloudAudioChannel,
                     title = "朗读通道",
@@ -794,11 +764,6 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 enabled = enabled,
                 onCheckedChange = onCheckedChange
             )
-        }
-
-        private fun bandSummary(value: Int): String {
-            val db = value - 6
-            return if (db == 0) "0 dB，不调整" else "${if (db > 0) "+" else ""}$db dB"
         }
 
         private fun speedBoostItem(): SettingChoiceSpec {

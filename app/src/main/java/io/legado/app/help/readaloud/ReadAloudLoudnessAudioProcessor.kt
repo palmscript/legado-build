@@ -22,9 +22,6 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     private var baseLowDb = 0f
     private var baseMidDb = 0f
     private var baseHighDb = 0f
-    private var offsetLowDb = 0f
-    private var offsetMidDb = 0f
-    private var offsetHighDb = 0f
     @Volatile
     private var gainLow = 1f
     @Volatile
@@ -35,57 +32,69 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     private var midAlpha = 0.45f
     private var highAlpha = 0.62f
     private var lowState = 0f
+    private var lowState2 = 0f
     private var midState = 0f
+    private var midState2 = 0f
     private var highState = 0f
+    private var highState2 = 0f
 
-    /** 预设档位给定的基线（dB），滑条只做微调，两者相加 */
+    // 低频抬得多就多留余量，否则峰值一撞上限制器，听起来只剩糊，没有厚度
+    private var headroom = 1f
+
+    /**
+     * 听感档位，参考读屏软件的命名与量级：
+     * 原样、温润均衡、通透高亮、醇厚饱满、澎湃低音。
+     * 低频最高抬 11dB，这是手机单喇叭也能听出来的量级。
+     */
     fun setTone(preset: String) {
         when (preset) {
-            "warm" -> {
-                baseLowDb = 2f
+            "balanced", "warm" -> {
+                baseLowDb = 3f
+                baseMidDb = 1f
+                baseHighDb = -1f
+                headroom = 0.96f
+            }
+            "bright", "clear" -> {
+                baseLowDb = -2f
+                baseMidDb = 2f
+                baseHighDb = 4f
+                headroom = 0.94f
+            }
+            "thick" -> {
+                baseLowDb = 7f
                 baseMidDb = 1f
                 baseHighDb = -3f
+                headroom = 0.88f
             }
-            "bright" -> {
-                baseLowDb = 0f
+            "bass" -> {
+                baseLowDb = 11f
                 baseMidDb = 2f
-                baseHighDb = 1f
-            }
-            "clear" -> {
-                baseLowDb = -1f
-                baseMidDb = 3f
-                baseHighDb = -2f
+                baseHighDb = -5f
+                headroom = 0.78f
             }
             else -> {
                 baseLowDb = 0f
                 baseMidDb = 0f
                 baseHighDb = 0f
+                headroom = 1f
             }
         }
         applyGains()
     }
 
-    /** 用户滑条的偏移（dB），-6 到 +6 */
-    fun setBandOffsets(lowDb: Float, midDb: Float, highDb: Float) {
-        offsetLowDb = lowDb
-        offsetMidDb = midDb
-        offsetHighDb = highDb
-        applyGains()
-    }
-
     private fun applyGains() {
-        gainLow = dbToGain(baseLowDb + offsetLowDb)
-        gainMid = dbToGain(baseMidDb + offsetMidDb)
-        gainHigh = dbToGain(baseHighDb + offsetHighDb)
+        gainLow = dbToGain(baseLowDb)
+        gainMid = dbToGain(baseMidDb)
+        gainHigh = dbToGain(baseHighDb)
     }
 
     private fun dbToGain(db: Float): Float = 10f.pow(db / 20f)
 
     private fun updateToneCoefficients(sampleRate: Int) {
         val rate = sampleRate.coerceAtLeast(8000).toFloat()
-        lowAlpha = (1.0 - exp(-2.0 * Math.PI * 300.0 / rate)).toFloat().coerceIn(0.001f, 0.9f)
-        midAlpha = (1.0 - exp(-2.0 * Math.PI * 2000.0 / rate)).toFloat().coerceIn(0.001f, 0.98f)
-        highAlpha = (1.0 - exp(-2.0 * Math.PI * 3000.0 / rate)).toFloat().coerceIn(0.001f, 0.98f)
+        lowAlpha = (1.0 - exp(-2.0 * Math.PI * 450.0 / rate)).toFloat().coerceIn(0.001f, 0.9f)
+        midAlpha = (1.0 - exp(-2.0 * Math.PI * 2500.0 / rate)).toFloat().coerceIn(0.001f, 0.98f)
+        highAlpha = (1.0 - exp(-2.0 * Math.PI * 4000.0 / rate)).toFloat().coerceIn(0.001f, 0.98f)
     }
 
     fun setGain(gain: Float) {
@@ -114,18 +123,20 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
             val gain = nextGain()
             val input = sample / 32768f
             lowState += lowAlpha * (input - lowState)
+            lowState2 += lowAlpha * (lowState - lowState2)
             midState += midAlpha * (input - midState)
+            midState2 += midAlpha * (midState - midState2)
             highState += highAlpha * (input - highState)
-            val low = lowState
-            // 中频 = 2kHz 低通减去 300Hz 低通，只有 300Hz~2kHz 这一段
-            val mid = midState - lowState
-            // 高频 = 原信号减去 3kHz 低通
-            val high = input - highState
+            highState2 += highAlpha * (highState - highState2)
+            // 两级串联，斜率翻倍：下面三段的分界才看得清
+            val low = lowState2
+            val mid = midState2 - lowState2
+            val high = input - highState2
             val toned = input +
                 (gainLow - 1f) * low +
                 (gainMid - 1f) * mid +
                 (gainHigh - 1f) * high
-            val normalized = toned * gain
+            val normalized = toned * gain * headroom
             val shaped = softLimit(normalized)
             val out = (shaped * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             output.put((out and 0xFF).toByte())
@@ -141,8 +152,11 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         currentGain = targetGain
         rampSamplesRemaining = 0
         lowState = 0f
+        lowState2 = 0f
         midState = 0f
+        midState2 = 0f
         highState = 0f
+        highState2 = 0f
     }
 
     override fun onReset() {
@@ -150,8 +164,11 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         currentGain = 1f
         rampSamplesRemaining = 0
         lowState = 0f
+        lowState2 = 0f
         midState = 0f
+        midState2 = 0f
         highState = 0f
+        highState2 = 0f
     }
 
     private fun nextGain(): Float {
@@ -167,10 +184,10 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
 
     private fun softLimit(value: Float): Float {
         val absValue = abs(value)
-        if (absValue <= 0.92f) return value
+        if (absValue <= 0.98f) return value
         val sign = if (value < 0f) -1f else 1f
-        val excess = absValue - 0.92f
-        val limited = 0.92f + (0.08f * tanh((excess / 0.08f).toDouble()).toFloat())
+        val excess = absValue - 0.98f
+        val limited = 0.98f + (0.02f * tanh((excess / 0.02f).toDouble()).toFloat())
         return sign * limited.coerceAtMost(1f)
     }
 }
