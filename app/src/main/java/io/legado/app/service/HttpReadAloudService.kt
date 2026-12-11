@@ -139,6 +139,10 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private var appliedSpeed = 1f
 
+    /** 本批音频的听感已经在文件层做过，播放端不再重复施加同一曲线 */
+    @Volatile
+    private var toneHandledInFile = false
+
     /** 语速倍速档位：0 档=1.0 倍，每档加 0.5，最高 3.0 */
     private fun readAloudSpeedFactor(): Float =
         1.0f + 0.5f * AppConfig.readAloudSpeedBoost.coerceIn(0, 4)
@@ -315,7 +319,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
         // 听感与频段只作用在一层：系统语音增强时文件层已经处理过 wav，
         // 播放端再来一遍就是叠两次，低频被压两遍、谐波加两层，听起来更闷更破。
-        val tone = if (ReadAloud.httpTTS == null) "original" else AppConfig.readAloudTonePreset
+        val tone = if (toneHandledInFile || ReadAloud.httpTTS == null) {
+            "original"
+        } else {
+            AppConfig.readAloudTonePreset
+        }
         loudnessAudioProcessor.setTone(tone)
         val speed = readAloudSpeedFactor()
         if (speed != appliedSpeed) {
@@ -339,6 +347,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val chunkSize = maxSynthesisThreadCount(requests)
                 requests.chunked(chunkSize).forEach { chunk ->
                     ensureActive()
+                    toneHandledInFile = false
                     if (!prepareAudioRequests(chunk, pauseOnFailure = true)) return@execute
                     launch(Main) {
                         chunk.forEach { request ->
@@ -1016,7 +1025,9 @@ class HttpReadAloudService : BaseReadAloudService(),
                 if (synthesized) {
                     systemSynthesisFailures = 0
                     // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
-                    ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)
+                    if (ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)) {
+                        toneHandledInFile = true
+                    }
                 } else {
                     noteSystemSynthesisFailure()
                 }

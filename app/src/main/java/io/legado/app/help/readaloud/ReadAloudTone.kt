@@ -43,9 +43,9 @@ object ReadAloudTone {
         floatArrayOf(1f, 1f, 2f, 1f, 0f, -1f, -6f, -8f), 0.5f, -1.5f
     )
 
-    /** 诊断档：只把 1kHz、2kHz 各抬 12dB，听不出变化就说明处理没落到音频上 */
+    /** 诊断档：只把 1kHz、2kHz 各抬 6dB，听不出变化就说明处理没落到音频上 */
     private val test = Profile(
-        floatArrayOf(0f, 0f, 0f, 0f, 12f, 12f, 0f, 0f), 0f, -2f
+        floatArrayOf(0f, 0f, 0f, 0f, 6f, 6f, 0f, 0f), 0f, -1f
     )
 
     fun profileOf(preset: String): Profile {
@@ -151,6 +151,10 @@ class ReadAloudToneFilter {
             // 低频包络 → 平方只留二次谐波（不含基频，不会把低频再堆一遍）
             // → 高通到 500Hz 以上 → 按比例混回主信号。
             harmonicSide += 0.15f * (lowBandSum - harmonicSide)
+            if (!harmonicSide.isFinite() || kotlin.math.abs(harmonicSide) < 0.05f) {
+                // 静音段、或者状态跑飞了，直接不加，免得铺一层底噪或把波形顶爆
+                return sum * preGain
+            }
             val squared = harmonicSide * harmonicSide
             val hv3 = squared - harmonicIc2
             val hv1 = harmonicA1 * harmonicIc1 + harmonicA2 * hv3
@@ -158,7 +162,15 @@ class ReadAloudToneFilter {
             harmonicIc1 = 2f * hv1 - harmonicIc1
             harmonicIc2 = 2f * hv2 - harmonicIc2
             val highPass = squared - harmonicK * hv1 - hv2
-            sum += highPass * harmonic * HARMONIC_LEVEL
+            if (!highPass.isFinite()) {
+                harmonicIc1 = 0f
+                harmonicIc2 = 0f
+                return sum * preGain
+            }
+            // 谐波只是给耳朵一个“底下有东西”的暗示，一旦让它自由生长就是满幅方波，
+            // 那种波形会被部分手机的扬声器保护当成故障信号直接切掉输出。
+            val injection = (highPass * harmonic * HARMONIC_LEVEL).coerceIn(-HARMONIC_LIMIT, HARMONIC_LIMIT)
+            sum += injection
         }
         return sum * preGain
     }
@@ -169,5 +181,8 @@ class ReadAloudToneFilter {
 
         /** 谐波混入的固定倍数，与 [ReadAloudTone.Profile.harmonic] 相乘 */
         const val HARMONIC_LEVEL = 3.2f
+
+        /** 谐波注入的硬上限，宁可少一点，也不让波形变成方波 */
+        const val HARMONIC_LIMIT = 0.22f
     }
 }

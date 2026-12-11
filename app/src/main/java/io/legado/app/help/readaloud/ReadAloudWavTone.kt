@@ -18,15 +18,18 @@ object ReadAloudWavTone {
         val profile = ReadAloudTone.profileOf(preset)
         if (profile.gains.all { it == 0f } && profile.harmonic == 0f) return false
         return runCatching {
-            val bytes = file.readBytes()
-            val format = parse(bytes) ?: return false
+            val source = file.readBytes()
+            val bytes = source.copyOf()
+            val format = parse(bytes) ?: return@runCatching false
             val filters = Array(minOf(format.channels, VOICED_CHANNELS)) {
                 ReadAloudToneFilter().apply {
                     configure(format.sampleRate)
                     setProfile(preset)
                 }
             }
-            process(bytes, format, filters)
+            val peak = process(bytes, format, filters)
+            // 处理完发现整段没能量或者数值跑飞，就一个字节都不写，宁可原样播也不静音
+            if (!peak.isFinite() || peak < 1e-4f) return@runCatching false
             val temp = File(file.parentFile, file.name + ".tone")
             temp.writeBytes(bytes)
             if (!temp.renameTo(file)) {
@@ -80,7 +83,7 @@ object ReadAloudWavTone {
         return WavFormat(dataOffset, dataLength, sampleRate, channels)
     }
 
-    private fun process(bytes: ByteArray, format: WavFormat, filters: Array<ReadAloudToneFilter>) {
+    private fun process(bytes: ByteArray, format: WavFormat, filters: Array<ReadAloudToneFilter>): Float {
         val end = format.dataOffset + format.dataLength
         val frames = format.dataLength / 2
         // 先过一遍滤波器并记住峰值：提升低频会把峰值顶出去，
@@ -100,11 +103,14 @@ object ReadAloudWavTone {
             frame++
             channel = (channel + 1) % format.channels
         }
-        // 只在峰值处软膝，不再整段下压：整段下压会把刚加上的低频按回去，
-        // 听到的就是“声音变小、低频没出来、发闷”。
+        // 只有明显过冲才整体让一让：轻微过冲交给软膝，压得太狠会把刚提上来的低频按回去；
+        // 但任它顶到满刻度又会被压成方波，部分手机会把这当成故障信号直接切断喇叭输出。
+        val headroom = 1.10f
+        val scale = if (peak > headroom) headroom / peak else 1f
         index = format.dataOffset
         for (i in 0 until frames) {
-            val value = (softKnee(out[i]) * 32767f).toInt()
+            val shaped = softKnee(out[i] * scale)
+            val value = (if (shaped.isFinite()) shaped * 32767f else 0f).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             if (index + 1 < bytes.size) {
                 bytes[index] = (value and 0xFF).toByte()
@@ -113,6 +119,7 @@ object ReadAloudWavTone {
             index += 2
         }
         lastPeak = peak
+        return peak
     }
 
     /** 0.99 以下原样保留，之上用软膝压到 1.0 以内，不做硬裁 */
