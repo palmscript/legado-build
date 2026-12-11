@@ -45,6 +45,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.exoplayer.InputStreamDataSource
 import io.legado.app.help.http.mediaHttpClient as okHttpClient
 import io.legado.app.help.readaloud.ReadAloudLoudnessAudioProcessor
+import io.legado.app.help.readaloud.ReadAloudWavTone
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlan
@@ -142,7 +143,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun readAloudSpeedFactor(): Float =
         1.0f + 0.5f * AppConfig.readAloudSpeedBoost.coerceIn(0, 4)
     private val ttsFolderPath: String by lazy {
-        cacheDir.absolutePath + File.separator + "httpTTS" + File.separator
+        // 按听感档位分目录：换了档位就是另一批文件，不会拿旧处理结果冒充新档位
+        cacheDir.absolutePath + File.separator + "httpTTS" + File.separator +
+            AppConfig.readAloudTonePreset + File.separator
     }
     private val cache by lazy {
         SimpleCache(
@@ -1006,7 +1009,13 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val params = Bundle()
                 val result = tts.synthesizeToFile(speakText, params, file, utteranceId)
                 if (result == TextToSpeech.ERROR) return@runCatching false
-                withTimeout(120_000L) { done.await() } && file.exists() && file.length() > 0L
+                val synthesized = withTimeout(120_000L) { done.await() } &&
+                    file.exists() && file.length() > 0L
+                if (synthesized) {
+                    // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
+                    ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)
+                }
+                synthesized
             } finally {
                 withContext(Main) {
                     tts.stop()

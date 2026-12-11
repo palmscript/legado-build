@@ -413,7 +413,10 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     checked = AppConfig.sysVoiceEnhance,
                     onCheckedChange = {
                         AppConfig.sysVoiceEnhance = it
-                        toastOnUi(if (it) "系统语音增强已开启，下次开始朗读生效" else "已关闭，下次开始朗读恢复原方式")
+                        // 只改配置不够：朗读服务类是进程启动时选好的，
+                        // 不重新算一次，开关拨了也还是原来那个服务在跑
+                        ReadAloud.upReadAloudClass()
+                        toastOnUi(if (it) "系统语音增强已开启，重新开始朗读后生效" else "已关闭，重新开始朗读恢复原方式")
                     }
                 ),
                 speedBoostItem(),
