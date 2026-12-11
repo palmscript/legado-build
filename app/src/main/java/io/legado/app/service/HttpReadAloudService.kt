@@ -1012,8 +1012,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val synthesized = withTimeout(120_000L) { done.await() } &&
                     file.exists() && file.length() > 0L
                 if (synthesized) {
+                    systemSynthesisFailures = 0
                     // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
                     ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)
+                } else {
+                    noteSystemSynthesisFailure()
                 }
                 synthesized
             } finally {
@@ -1062,6 +1065,22 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun getSpeakFileAsMd5(name: String): File {
         return File("${ttsFolderPath}$name.mp3")
+    }
+
+    private var systemSynthesisFailures = 0
+
+    /**
+     * 系统语音引擎不支持合成到文件时，原来会用静音段顶上，表现就是“朗读没声音”。
+     * 连续失败就自动关掉增强、切回直接播报，至少保证有声。
+     */
+    private fun noteSystemSynthesisFailure() {
+        systemSynthesisFailures++
+        if (systemSynthesisFailures >= 3 && AppConfig.sysVoiceEnhance) {
+            systemSynthesisFailures = 0
+            AppConfig.sysVoiceEnhance = false
+            ReadAloud.upReadAloudClass()
+            AppLog.put("系统语音合成连续失败，已自动关闭系统语音增强并切回直接播报")
+        }
     }
 
     private fun createSpeakFile(name: String): File {

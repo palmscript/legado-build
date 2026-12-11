@@ -82,18 +82,51 @@ object ReadAloudWavTone {
 
     private fun process(bytes: ByteArray, format: WavFormat, filters: Array<ReadAloudToneFilter>) {
         val end = format.dataOffset + format.dataLength
+        val frames = format.dataLength / 2
+        // 先过一遍滤波器并记住峰值：提升低频会把峰值顶出去，
+        // 直接裁到 ±1 就是硬削波，听起来就是破音。这里统一做软膝。
+        val out = FloatArray(frames)
+        var peak = 0f
         var index = format.dataOffset
         var channel = 0
-        while (index + 1 < end) {
+        var frame = 0
+        while (index + 1 < end && frame < frames) {
             val sample = readShort(bytes, index) / 32768f
             val shaped = filters[channel].process(sample)
-            val value = (shaped.coerceIn(-1f, 1f) * 32767f).toInt()
-            bytes[index] = (value and 0xFF).toByte()
-            bytes[index + 1] = ((value shr 8) and 0xFF).toByte()
+            out[frame] = shaped
+            val abs = kotlin.math.abs(shaped)
+            if (abs > peak) peak = abs
             index += 2
+            frame++
             channel = (channel + 1) % format.channels
         }
+        // 峰值超过满刻度就统一下压，宁可整体小一点，也不让喇叭破音
+        val scale = if (peak > 1f) 0.98f / peak else 1f
+        index = format.dataOffset
+        for (i in 0 until frames) {
+            val value = (softKnee(out[i] * scale) * 32767f).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            if (index + 1 < bytes.size) {
+                bytes[index] = (value and 0xFF).toByte()
+                bytes[index + 1] = ((value shr 8) and 0xFF).toByte()
+            }
+            index += 2
+        }
+        lastPeak = peak
     }
+
+    /** 0.95 以下原样保留，之上用软膝压到 1.0 以内，不做硬裁 */
+    private fun softKnee(value: Float): Float {
+        val abs = kotlin.math.abs(value)
+        if (abs <= 0.95f) return value
+        val sign = if (value < 0f) -1f else 1f
+        val limited = 0.95f + 0.05f * kotlin.math.tanh(((abs - 0.95f) / 0.05f).toDouble()).toFloat()
+        return sign * limited
+    }
+
+    @Volatile
+    var lastPeak = 0f
+        private set
 
     private fun readShort(bytes: ByteArray, offset: Int): Int {
         return ((bytes[offset].toInt() and 0xFF) or (bytes[offset + 1].toInt() shl 8)).toShort().toInt()

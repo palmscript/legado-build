@@ -31,16 +31,16 @@ object ReadAloudTone {
         floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f, 0f
     )
     private val balanced = Profile(
-        floatArrayOf(4f, 3f, 2f, 1f, 0f, 0f, -1f, -2f), 0f, -1f
+        floatArrayOf(2f, 2f, 1f, 1f, 0f, 0f, -1f, -1f), 0f, 0f
     )
     private val bright = Profile(
-        floatArrayOf(-3f, -2f, 0f, 1f, 2f, 4f, 5f, 3f), 0f, -1f
+        floatArrayOf(-2f, -2f, 0f, 1f, 2f, 2f, 3f, 1f), 0f, 0f
     )
     private val thick = Profile(
-        floatArrayOf(8f, 7f, 5f, 2f, 0f, -1f, -3f, -4f), 0.2f, -3f
+        floatArrayOf(4f, 4f, 3f, 1f, 0f, -1f, -2f, -2f), 0.12f, 0f
     )
     private val bass = Profile(
-        floatArrayOf(14f, 12f, 8f, 3f, 0f, -2f, -5f, -8f), 0.4f, -4f
+        floatArrayOf(6f, 5f, 4f, 2f, 1f, -1f, -3f, -4f), 0.15f, 0f
     )
 
     fun profileOf(preset: String): Profile {
@@ -81,7 +81,7 @@ class ReadAloudToneFilter {
         if (sampleRate == this.sampleRate && sampleRate > 0) return
         this.sampleRate = sampleRate
         val rate = sampleRate.coerceAtLeast(8000).toFloat()
-        val k = 0.7f
+        val k = 0.35f
         for (i in 0 until 8) {
             val fc = ReadAloudTone.bandCenters[i].coerceAtMost(rate * 0.45f)
             val g = kotlin.math.tan(Math.PI * fc / rate).toFloat()
@@ -127,10 +127,14 @@ class ReadAloudToneFilter {
             }
         }
         if (harmonic > 0f) {
-            // 低频段谐波：人耳听到 400~900Hz，会自动补出底下有低频的知觉
+            // 低频段谐波：人耳听到 400~900Hz，会自动补出底下有低频的知觉。
+            // 只在低频段真有能量时注入，静音和轻声不加，免得铺一层底噪。
             harmonicSide += 0.15f * (lowBandSum - harmonicSide)
-            val shaped = kotlin.math.tanh((harmonicSide * 2f).toDouble()).toFloat()
-            sum += shaped * harmonic
+            val level = kotlin.math.abs(harmonicSide)
+            if (level > 0.03f) {
+                val shaped = kotlin.math.tanh((harmonicSide * 1.5f).toDouble()).toFloat()
+                sum += shaped * harmonic
+            }
         }
         return sum * preGain
     }
