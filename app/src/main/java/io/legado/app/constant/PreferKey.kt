@@ -117,6 +117,9 @@ object PreferKey {
 
     /** 精简界面特效：关掉主界面的液态玻璃与 Compose 背景层，省启动时间和内存 */
     const val liteUi = "liteUi"
+
+    /** 本地密码提示只弹一次：弹过就记下，之后自己需要时在设置里改 */
+    const val localPasswordPrompted = "localPasswordPrompted"
     const val readAloudSpeedBoost = "readAloudSpeedBoost"
     const val readAloudAudioChannel = "readAloudAudioChannel"
     const val readAloudTargetVoiceVolume = "readAloudTargetVoiceVolume"

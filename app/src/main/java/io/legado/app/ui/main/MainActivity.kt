@@ -2222,6 +2222,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             block.resume(null)
             return@sc
         }
+        // 只在第一次启动提示一回。这是备份加密用的密码，每次启动都拦一下没意义，
+        // 真要用的时候「其它设置 → 本地密码」里有入口。
+        if (AppConfig.localPasswordPrompted) {
+            block.resume(null)
+            return@sc
+        }
+        AppConfig.localPasswordPrompted = true
         alert(R.string.set_local_password, R.string.set_local_password_summary) {
             val editTextBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
                 editView.hint = "password"

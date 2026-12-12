@@ -1289,6 +1289,11 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefInt(PreferKey.readAloudSpeedBoost, 0)
         set(value) = appCtx.putPrefInt(PreferKey.readAloudSpeedBoost, value.coerceIn(0, 4))
 
+    /** 本地密码提示是否已经弹过一次，弹过就不再自动弹 */
+    var localPasswordPrompted: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.localPasswordPrompted, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.localPasswordPrompted, value)
+
     /** 朗读音频通道：media 走媒体音量，accessibility 走无障碍音量 */
     var readAloudAudioChannel: String
         get() = appCtx.getPrefString(PreferKey.readAloudAudioChannel, "media") ?: "media"
