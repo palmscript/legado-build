@@ -132,8 +132,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                     )
                     .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
                     .build(),
-                // 无障碍通道不抢焦点：抢了会压低对讲、通知这些本该随时能听见的声音
-                !accessibility
+                // 焦点统一由 BaseReadAloudService 那一层申请，播放器这边必须关掉自己那一套。
+                // 两边都申请就是自己打自己：先拿到的那次立刻被后一次顶掉，
+                // 表现正是“读出一个字就停”，而勾上“忽略音频焦点”后反而全好——
+                // 因为那时两边都不申请，谁也不顶谁。
+                false
             )
             appliedSpeed = readAloudSpeedFactor()
             setPlaybackSpeed(appliedSpeed)
