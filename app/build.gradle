@@ -134,6 +134,9 @@ android {
             minifyEnabled false
             shrinkResources = false
             zipAlignEnabled true
+            // 子模块（:modules:book、:modules:rhino 等）只有 debug/release 两套变体，
+            // 这里必须指明回退，否则依赖解析会因为找不到 optimized 变体直接失败。
+            matchingFallbacks = ['debug', 'release']
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
         }
     }

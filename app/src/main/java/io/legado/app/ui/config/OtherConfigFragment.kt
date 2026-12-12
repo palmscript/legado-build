@@ -172,7 +172,7 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 summary = if (AppConfig.isLiteUi) {
                     "已关闭主界面的液态玻璃与动态背景，启动更快、占用更少"
                 } else {
-                    "开启后主界面不再渲染液态玻璃与动态背景，阅读页不受影响"
+                    "开启后关闭主界面液态玻璃与动态背景以换取启动速度，阅读页不受影响"
                 },
                 checked = AppConfig.isLiteUi,
                 onCheckedChange = { AppConfig.isLiteUi = it }

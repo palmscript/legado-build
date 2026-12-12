@@ -1310,14 +1310,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) = appCtx.putPrefString(PreferKey.readAloudAudioChannel, value)
 
     /**
-     * 精简界面特效：默认开启。
+     * 精简界面特效：默认关闭，保持上游原样。
      *
-     * 主界面那层液态玻璃是 Compose 绘制加模糊，启动时要额外合成一次，
-     * 还要分四批预热测量，低端机上这一笔就是一两秒，内存也一直占着。
-     * 关掉之后只走纯色底，阅读页不受任何影响。
+     * 主界面那层液态玻璃是上游自带的外观，不是我们加的，所以默认不动它。
+     * 这里只留一个手动开关：低端机上实在卡得难受时，用户可以自己关掉换速度。
      */
     var isLiteUi: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.liteUi, true)
+        get() = appCtx.getPrefBoolean(PreferKey.liteUi, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.liteUi, value)
 
     var readAloudTonePreset: String
