@@ -22,7 +22,8 @@ import splitties.init.appCtx
 
 object ReadAloud {
     private var aloudClass: Class<*> = getReadAloudClass()
-    val ttsEngine get() = ReadBook.book?.getTtsEngine() ?: AppConfig.ttsEngine
+    // 书里那一项为空串时不能算“有值”，否则空串会把全局设置压住，永远退回系统默认引擎
+    val ttsEngine get() = ReadBook.book?.getTtsEngine()?.takeIf { it.isNotBlank() } ?: AppConfig.ttsEngine
     val speechRoute get() = SpeechRouteSanitizer.validOrDefault(SpeechRoute.fromTtsEngineValue(ttsEngine))
     var httpTTS: HttpTTS? = null
 

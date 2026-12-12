@@ -1022,7 +1022,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (route.engineType == SpeechRoute.ENGINE_SYSTEM && route.isConfigured) return route
         return SpeechRoute(
             engineType = SpeechRoute.ENGINE_SYSTEM,
-            engineValue = ReadAloud.ttsEngine.orEmpty(),
+            // 以前这里塞的是 ReadAloud.ttsEngine 的原始值，而它可能是整段路由 JSON。
+            // 整段 JSON 当引擎包名交给 TextToSpeech 一定初始化失败，失败就悄悄退回系统默认引擎，
+            // 用户看到的就是“选了别的引擎还是系统那个”。这里只取解析后的包名。
+            engineValue = route.takeIf { it.engineType == SpeechRoute.ENGINE_SYSTEM }
+                ?.engineValue
+                .orEmpty(),
             speakerName = "系统默认",
             source = SpeechRoute.SOURCE_AUTO
         )
@@ -1187,9 +1192,17 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun resolveSystemTtsEngine(engineValue: String): String? {
         val value = engineValue.trim()
         if (value.isBlank()) return null
-        return runCatching {
-            JSONObject(value).optString("value").takeIf { it.isNotBlank() }
-        }.getOrNull() ?: value
+        // 整段路由 JSON 绝不能当引擎包名硬传：TextToSpeech 会初始化失败，
+        // 失败之后又悄悄退回系统默认引擎，于是选择等于没选。
+        if (value.startsWith("{")) {
+            return runCatching {
+                val obj = JSONObject(value)
+                obj.optString("engineValue")
+                    .ifBlank { obj.optString("value") }
+                    .takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        return value
     }
 
     private fun md5SpeakFileName(
