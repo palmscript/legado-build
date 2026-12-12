@@ -125,7 +125,10 @@ class App : Application() {
                 .enableLogger(AppConfig.recordLog)
                 .setLogger(EventLogger())
             DefaultData.upVersion()
-            AppFreezeMonitor.init(this@App)
+            // 卡顿监控要常驻 Looper 回调并频繁落日志，没开日志时不该占这份开销
+            if (AppConfig.recordLog) {
+                AppFreezeMonitor.init(this@App)
+            }
             DispatchersMonitor.init()
             URL.setURLStreamHandlerFactory(ObsoleteUrlFactory(okHttpClient))
             launch { installGmsTlsProvider(appCtx) }
@@ -140,16 +143,6 @@ class App : Application() {
         Coroutine.async {
             delay(4000)
             runCatching { Cronet.preDownload() }
-            runCatching {
-                when (AppConfig.chineseConverterType) {
-                    1 -> {
-                        ChineseUtils.fixT2sDict()
-                        ChineseUtils.preLoad(true, TransType.TRADITIONAL_TO_SIMPLE)
-                    }
-
-                    2 -> ChineseUtils.preLoad(true, TransType.SIMPLE_TO_TRADITIONAL)
-                }
-            }
             runCatching { appDb.cacheDao.clearDeadline(System.currentTimeMillis()) }
             runCatching {
                 if (getPrefBoolean(PreferKey.autoClearExpired, true)) {
@@ -163,13 +156,28 @@ class App : Application() {
             runCatching { Backup.clearCache() }
             runCatching { ReadBookConfig.clearBgAndCache() }
         }
-        // 书源排序检查和云端进度同步更靠后，避免刚进应用时扫全表
+        // 书源排序检查已经挪到“导入书源之后”触发，启动这条不再扫全表。
+        // 书源数量上千、序号又乱的时候，这一条能把首屏直接拖住好几秒。
         Coroutine.async {
             delay(8000)
-            runCatching { SourceHelp.adjustSortNumber() }
             runCatching {
                 if (AppConfig.syncBookProgress) {
                     AppCloudStorage.downloadAllBookProgress()
+                }
+            }
+        }
+        // 简繁词典好几兆，以前在启动第一波就强制全量加载，读一次分表就能把后面的任务全堵住。
+        // 现在只做轻初始化，真正用到翻译时再按需加载。
+        Coroutine.async {
+            delay(12_000)
+            runCatching {
+                when (AppConfig.chineseConverterType) {
+                    1 -> {
+                        ChineseUtils.fixT2sDict()
+                        ChineseUtils.preLoad(false, TransType.TRADITIONAL_TO_SIMPLE)
+                    }
+
+                    2 -> ChineseUtils.preLoad(false, TransType.SIMPLE_TO_TRADITIONAL)
                 }
             }
         }

@@ -105,7 +105,10 @@ class ReadAloudToneFilter {
         this.sampleRate = sampleRate
         val rate = sampleRate.coerceAtLeast(8000).toFloat()
         val nyquist = rate * 0.5f
-        val k = 0.35f
+        // 阻尼系数 k = 1/Q。内置方案八段的 Q 全是 1.0，所以这里必须取 1.0。
+        // 早先取 0.35（Q≈2.86）属于窄带高 Q，滤波器自己会振铃、峰顶被顶出去，
+        // 三段低频一叠，灌进喇叭就是爆音、尖锐、有时直接没声——参数本身没错，错在 Q。
+        val k = 1.0f
         var skip = 0
         for (i in 0 until 8) {
             val fc = ReadAloudTone.bandCenters[i]

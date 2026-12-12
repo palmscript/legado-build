@@ -150,7 +150,10 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private companion object {
         /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
-        const val TONE_CACHE_VERSION = "tone-v19"
+        const val TONE_CACHE_VERSION = "tone-v20"
+
+        /** 合成被屏幕阅读器打断时的尝试次数，最后一次仍失败才计入降级 */
+        const val SYNTH_RETRY_TIMES = 3
     }
     /**
      * 听感处理结果的目录。
@@ -1041,62 +1044,88 @@ class HttpReadAloudService : BaseReadAloudService(),
     ): Boolean {
         val file = createSpeakFile(fileName)
         if (file.exists() && file.length() > 0L) {
-            // 同版本内的重复句子直接复用，那批文件在生成时就处理过了
-            toneHandledInFile = true
-            ReadAloudToneDiagnostics.record("缓存复用：${AppConfig.readAloudTonePreset} 这句没有重新合成")
-            return true
+            if (ReadAloudWavTone.isUsable(file)) {
+                // 同版本内的重复句子直接复用，那批文件在生成时就处理过了
+                toneHandledInFile = true
+                ReadAloudToneDiagnostics.record("缓存复用：${AppConfig.readAloudTonePreset} 这句没有重新合成")
+                return true
+            }
+            // 上一轮落下的半截文件，删掉重来，不要拿去播
+            file.delete()
+            ReadAloudToneDiagnostics.record("缓存作废：上一轮文件没写完，重新合成")
         }
         val tts = ensureSystemTts(resolveSystemTtsEngine(route.engineValue))
         if (tts == null) {
             noteSystemSynthesisFailure()
             return false
         }
-        return systemTtsMutex.withLock {
-            runCatching {
-                if (!AppConfig.ttsFlowSys) {
-                    tts.setSpeechRate((AppConfig.ttsSpeechRate + 5) / 10f)
-                }
-                val utteranceId = "mixed_tts_$fileName"
-                val done = CompletableDeferred<Boolean>()
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) = Unit
-
-                    override fun onDone(utteranceId: String?) {
-                        done.complete(true)
-                    }
-
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        done.complete(false)
-                    }
-
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        done.complete(false)
-                    }
-                })
-                val params = Bundle()
-                if (tts.synthesizeToFile(speakText, params, file, utteranceId) == TextToSpeech.ERROR) {
-                    ReadAloudToneDiagnostics.record("合成失败：语音库拒绝写入文件")
-                    return@runCatching false
-                }
-                val synthesized = withTimeout(120_000L) { done.await() } &&
-                    file.exists() && file.length() > 0L
-                if (synthesized) {
-                    systemSynthesisFailures = 0
-                    ReadAloudToneDiagnostics.record("合成成功：" + file.length() / 1024 + "KB")
-                    // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
-                    if (ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)) {
-                        toneHandledInFile = true
-                    }
-                    true
-                } else {
-                    file.takeIf { it.exists() && it.length() <= 0L }?.delete()
-                    ReadAloudToneDiagnostics.record("合成失败：语音库没有产出音频")
-                    noteSystemSynthesisFailure()
-                    false
-                }
-            }.getOrDefault(false)
+        // 屏幕阅读器与我们共用同一个语音引擎服务，它一开口就会把写文件的任务踢掉。
+        // 这不是引擎坏了，重试一两次通常就过；连着几次真失败才计入降级。
+        var attempt = 0
+        while (attempt < SYNTH_RETRY_TIMES) {
+            attempt++
+            if (systemTtsMutex.withLock { synthesizeOnce(tts, file, speakText, fileName) }) {
+                systemSynthesisFailures = 0
+                return true
+            }
+            file.delete()
+            if (attempt < SYNTH_RETRY_TIMES) {
+                ReadAloudToneDiagnostics.record("合成被中断，第" + attempt + "次重试")
+                delay(400L)
+            }
         }
+        noteSystemSynthesisFailure()
+        return false
+    }
+
+    private suspend fun synthesizeOnce(
+        tts: TextToSpeech,
+        file: File,
+        speakText: String,
+        fileName: String
+    ): Boolean {
+        return runCatching {
+            if (!AppConfig.ttsFlowSys) {
+                tts.setSpeechRate((AppConfig.ttsSpeechRate + 5) / 10f)
+            }
+            val utteranceId = "mixed_tts_$fileName"
+            val done = CompletableDeferred<Boolean>()
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) = Unit
+
+                override fun onDone(utteranceId: String?) {
+                    done.complete(true)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    done.complete(false)
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    done.complete(false)
+                }
+            })
+            val params = Bundle()
+            if (tts.synthesizeToFile(speakText, params, file, utteranceId) == TextToSpeech.ERROR) {
+                ReadAloudToneDiagnostics.record("合成失败：语音库拒绝写入文件")
+                return@runCatching false
+            }
+            // 回调完成还不够，文件得真的写完：头部声明长度对不上实际字节，就当作没合成成功
+            val synthesized = withTimeout(120_000L) { done.await() } &&
+                ReadAloudWavTone.isUsable(file)
+            if (synthesized) {
+                ReadAloudToneDiagnostics.record("合成成功：" + file.length() / 1024 + "KB")
+                // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
+                if (ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)) {
+                    toneHandledInFile = true
+                }
+                true
+            } else {
+                ReadAloudToneDiagnostics.record("合成失败：语音库没有产出完整音频")
+                false
+            }
+        }.getOrDefault(false)
     }
 
     private fun resolveSystemTtsEngine(engineValue: String): String? {
