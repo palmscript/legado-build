@@ -44,7 +44,9 @@ object StartupCost {
         appCtx.putPrefString(KEY, sb.toString())
     }
 
+    private const val EMPTY_TIP = "还没有记录，完整重启一次再来看"
+
     /** 给设置项当摘要用 */
     val summary: String
-        get() = appCtx.getPrefString(KEY, "还没有记录，完整重启一次再来看")
+        get() = appCtx.getPrefString(KEY, EMPTY_TIP) ?: EMPTY_TIP
 }
