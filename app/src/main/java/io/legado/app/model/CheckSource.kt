@@ -39,6 +39,14 @@ object CheckSource {
         }
     }
 
+    /** 按书源 url 直接发起校验，用于停滞收尾后只补跑没回来的那几条 */
+    fun startByIds(context: Context, ids: List<String>) {
+        IntentData.put("checkSourceSelectedIds", ids)
+        context.startService<CheckSourceService> {
+            action = IntentAction.start
+        }
+    }
+
     fun stop(context: Context) {
         context.startService<CheckSourceService> {
             action = IntentAction.stop

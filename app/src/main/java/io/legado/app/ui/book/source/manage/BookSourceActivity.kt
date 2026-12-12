@@ -57,6 +57,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
+import io.legado.app.lib.dialogs.alert
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.ActivityBookSourceBinding
 import io.legado.app.help.DirectLinkUpload
@@ -1362,12 +1363,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 ) {
                     positiveButton("确定") {
                         val ids = CheckResultStore.lastPendingIds
-                        val sources = appDb.bookSourceDao.getBookSourcesByIds(ids)
-                        if (sources.isEmpty()) {
-                            toastOnUi("这些书源已经不在列表里了")
+                        if (ids.isEmpty()) {
+                            toastOnUi("没有待补跑的书源")
                         } else {
                             CheckResultStore.lastPendingIds = emptyList()
-                            CheckSource.start(this@BookSourceActivity, sources)
+                            CheckSource.startByIds(this@BookSourceActivity, ids)
                         }
                     }
                     negativeButton("取消") {
