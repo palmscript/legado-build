@@ -14,7 +14,9 @@ object CheckSource {
     var keyword = "我的"
 
     //校验设置
-    var timeout = CacheManager.getLong("checkSourceTimeout") ?: 180000L
+    // 单条校验上限。以前是 180 秒，四千多条里只要有几条连到无响应的地址，
+    // 最后这一点点就会看起来永远停在 99%。校验只是试能不能用，45 秒足够判定。
+    var timeout = CacheManager.getLong("checkSourceTimeout") ?: 45000L
     var threadCount = CacheManager.getInt("checkSourceThreadCount") ?: 8
     var quickMode = CacheManager.get("checkSourceQuickMode")?.toBoolean() ?: false
     var wSourceComment = CacheManager.get("wSourceComment")?.toBoolean() ?: true

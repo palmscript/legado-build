@@ -27,11 +27,14 @@ import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.onEachParallel
 import io.legado.app.utils.postEvent
+import io.legado.app.constant.AppLog
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
@@ -61,6 +64,9 @@ class CheckSourceService : BaseService() {
         Executors.newFixedThreadPool(threadCount).asCoroutineDispatcher()
     private var notificationMsg = appCtx.getString(R.string.service_starting)
     private var checkJob: Job? = null
+
+    /** 停滞看门狗：剩下几条卡在不可中断的请求里时，按已完成的结果收尾 */
+    private var stallWatchJob: Job? = null
     private var originSize = 0
     private var finishCount = 0
 
@@ -139,6 +145,7 @@ class CheckSourceService : BaseService() {
                 upNotification()
                 appDb.bookSourceDao.update(it)
             }.onCompletion { cause ->
+                stallWatchJob?.cancel()
                 CheckResultStore.flush()
                 if (cause == null) {
                     CheckResultStore.notifyFinished()
@@ -146,6 +153,43 @@ class CheckSourceService : BaseService() {
                 }
                 stopSelf()
             }.collect()
+        }
+        startStallWatch(ids.size)
+    }
+
+    /**
+     * 停滞看门狗。
+     *
+     * 现实里总有几条书源连到无响应或者只回一点点就不动的地址，
+     * withTimeout 抛得出来，可底下那次同步请求还占着线程不放手，
+     * 于是进度条就停在 99% 一动不动，用户只能自己去取消。
+     * 这里改成：一分钟没有任何推进，就按已经完成的结果收尾，把数字交出来。
+     */
+    private fun startStallWatch(total: Int) {
+        stallWatchJob?.cancel()
+        stallWatchJob = lifecycleScope.launch {
+            var lastFinish = -1
+            var staleRounds = 0
+            while (isActive) {
+                delay(15_000L)
+                if (finishCount >= total) break
+                if (finishCount == lastFinish) {
+                    staleRounds++
+                    if (staleRounds >= 4) {
+                        val pending = total - finishCount
+                        AppLog.put("书源校验停滞在 $finishCount/$total，按已完成结果收尾，$pending 条未返回")
+                        CheckResultStore.flush()
+                        CheckResultStore.notifyFinished(pending)
+                        CheckResultStore.endSession()
+                        checkJob?.cancel()
+                        stopSelf()
+                        break
+                    }
+                } else {
+                    staleRounds = 0
+                    lastFinish = finishCount
+                }
+            }
         }
     }
 

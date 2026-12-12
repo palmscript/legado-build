@@ -150,12 +150,19 @@ object CheckResultStore {
 
     /**
      * 校验结束后提示用户
+     * @param pending 因超时或停滞没有返回结果的条数
      */
-    fun notifyFinished() {
+    fun notifyFinished(pending: Int = 0) {
         flush()
         val summary = summarize(0)
         if (summary.total > 0) {
-            appCtx.toastOnUi("校验完成：通过 ${summary.ok}，失败 ${summary.fail}")
+            if (pending > 0) {
+                appCtx.toastOnUi(
+                    "校验已收尾：通过 ${summary.ok}，失败 ${summary.fail}，${pending} 条超时未返回"
+                )
+            } else {
+                appCtx.toastOnUi("校验完成：通过 ${summary.ok}，失败 ${summary.fail}")
+            }
         }
     }
 
