@@ -113,6 +113,8 @@ class App : Application() {
         Coroutine.async {
             RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
             RestoreJournal.markStableIfPending()
+            // 数据修复挪到这里：不占主线程，但仍然在同一次启动内完成
+            runCatching { ReaderDataRepair.repairOnAppStart() }
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
@@ -174,13 +176,17 @@ class App : Application() {
         StartupCost.finish()
     }
 
+    /**
+     * 只把数据库打开放在 UI 之前，修复本身不占主线程。
+     * 修复要读全量配置再写回，摆在主线程就是白屏多转几秒；
+     * 而它修的东西下一次进阅读页才会用到，晚这几百毫秒没有影响。
+     */
     private fun repairReaderDataBeforeUi() {
         runCatching {
             appDb.openHelper.writableDatabase
         }.onFailure {
             Log.e("App", "open database before reader data repair failed", it)
         }
-        ReaderDataRepair.repairOnAppStart()
     }
 
     override fun attachBaseContext(base: Context) {
