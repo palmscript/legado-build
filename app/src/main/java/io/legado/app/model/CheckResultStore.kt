@@ -58,6 +58,26 @@ object CheckResultStore {
         return done
     }
 
+    /** 最近一次没等到结果的书源 url，界面据此问用户要不要只重跑这几条 */
+    @Volatile
+    var lastPendingIds: List<String> = emptyList()
+
+    /**
+     * 本次会话里还没落结果的 url。
+     * 必须在 endSession 之前调用，因为 endSession 会把进度文件删掉。
+     */
+    @Synchronized
+    fun sessionPendingIds(allIds: List<String>): List<String> {
+        flush()
+        val done = runCatching {
+            progressFile.readLines().drop(1)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }.getOrDefault(emptySet())
+        return allIds.filter { it !in done }
+    }
+
     /**
      * 一次校验正常跑完：删除进度文件，下次是新任务而不是继续上次。
      */

@@ -70,6 +70,12 @@ class CheckSourceService : BaseService() {
     private var originSize = 0
     private var finishCount = 0
 
+    /** 本批要校验的全部 url，停滞收尾时用来算哪些还没回来 */
+    private var sessionIds: List<String> = emptyList()
+
+    /** 停滞收尾时留下的未返回条数，onDestroy 要把这个数交出去，而不是一律报 0 */
+    private var stalledPending = 0
+
     private val notificationBuilder by lazy {
         NotificationCompat.Builder(this, AppConst.channelIdReadAloud)
             .setSmallIcon(R.drawable.ic_network_check)
@@ -104,7 +110,7 @@ class CheckSourceService : BaseService() {
         CheckResultStore.flush()
         Debug.finishChecking()
         searchCoroutine.close()
-        postEvent(EventBus.CHECK_SOURCE_DONE, 0)
+        postEvent(EventBus.CHECK_SOURCE_DONE, stalledPending)
         notificationManager.cancel(NotificationId.CheckSourceService)
     }
 
@@ -115,6 +121,7 @@ class CheckSourceService : BaseService() {
         }
         Debug.clearCheckingCache()
         val doneSet = CheckResultStore.beginSession(ids)
+        sessionIds = ids
         if (doneSet.isNotEmpty()) {
             toastOnUi("上次已校验 ${doneSet.size} 条，本次从断点继续")
         }
@@ -176,10 +183,13 @@ class CheckSourceService : BaseService() {
                 if (finishCount == lastFinish) {
                     staleRounds++
                     if (staleRounds >= 4) {
-                        val pending = total - finishCount
-                        AppLog.put("书源校验停滞在 $finishCount/$total，按已完成结果收尾，$pending 条未返回")
+                        // 先算清楚哪些还没回来，再 endSession——它会删进度文件
+                        val pendingIds = CheckResultStore.sessionPendingIds(sessionIds)
+                        CheckResultStore.lastPendingIds = pendingIds
+                        stalledPending = pendingIds.size
+                        AppLog.put("书源校验停滞在 $finishCount/$total，按已完成结果收尾，${pendingIds.size} 条未返回")
                         CheckResultStore.flush()
-                        CheckResultStore.notifyFinished(pending)
+                        CheckResultStore.notifyFinished(pendingIds.size)
                         CheckResultStore.endSession()
                         checkJob?.cancel()
                         stopSelf()
