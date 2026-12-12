@@ -1281,7 +1281,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
      * 这样才能在播放端做语速倍速、频段调节和通道选择。
      */
     var sysVoiceEnhance: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.sysVoiceEnhance, false)
+        get() = appCtx.getPrefBoolean(PreferKey.sysVoiceEnhance, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.sysVoiceEnhance, value)
 
     /** 语速倍速档位：0=1.0 倍，1=1.5，2=2.0，3=2.5，4=3.0 */
@@ -1310,7 +1310,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) = appCtx.putPrefString(PreferKey.readAloudAudioChannel, value)
 
     var readAloudTonePreset: String
-        get() = appCtx.getPrefString(PreferKey.readAloudTonePreset, "off") ?: "off"
+        get() = appCtx.getPrefString(PreferKey.readAloudTonePreset, "balanced") ?: "balanced"
         set(value) = appCtx.putPrefString(PreferKey.readAloudTonePreset, value)
 
     var readAloudSpeakerLoudnessEnabled: Boolean

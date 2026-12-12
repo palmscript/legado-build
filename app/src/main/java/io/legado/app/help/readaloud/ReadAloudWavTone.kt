@@ -12,6 +12,7 @@ import java.io.File
 object ReadAloudWavTone {
 
     private const val VOICED_CHANNELS = 2
+    private const val KNEE = 0.84f
 
     fun applyInPlace(file: File, preset: String): Boolean {
         val label = presetLabel(preset)
@@ -52,7 +53,8 @@ object ReadAloudWavTone {
             }
             ReadAloudToneDiagnostics.record(
                 "$label 已处理 峰值" + String.format(java.util.Locale.US, "%.2f", peak) +
-                    " " + format.sampleRate + "赫兹 " + format.channels + "声道"
+                    " " + format.sampleRate + "赫兹 " + format.channels + "声道" +
+                    " 跳过" + (if (filters.isEmpty()) 0 else filters[0].skippedBands) + "段"
             )
             true
         }.getOrDefault(false)
@@ -151,13 +153,11 @@ object ReadAloudWavTone {
             frame++
             channel = (channel + 1) % format.channels
         }
-        // 只有明显过冲才整体让一让：轻微过冲交给软膝，压得太狠会把刚提上来的低频按回去；
-        // 但任它顶到满刻度又会被压成方波，部分手机会把这当成故障信号直接切断喇叭输出。
-        val headroom = 1.10f
-        val scale = if (peak > headroom) headroom / peak else 1f
+        // 不做整段归一。整段等比缩放会把刚抬起来的低频又按回去，
+        // 听感上就是“声音变小、好像没效果”；峰顶交给逐样本削峰处理，电平保持不变。
         index = format.dataOffset
         for (i in 0 until frames) {
-            val shaped = softKnee(out[i] * scale)
+            val shaped = softKnee(out[i])
             val value = (if (shaped.isFinite()) shaped * 32767f else 0f).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             if (index + 1 < bytes.size) {
@@ -170,12 +170,17 @@ object ReadAloudWavTone {
         return peak
     }
 
-    /** 0.99 以下原样保留，之上用软膝压到 1.0 以内，不做硬裁 */
+    /**
+     * 削峰只动峰顶：0.84 以下原样保留，之上用软膝渐压到 1.0，不做硬裁。
+     * 阈值放得比满刻度低一些，是为了给手机扬声器留余量——
+     * 顶着 1.0 播放，部分机型会当成故障信号直接把喇叭切断。
+     */
     private fun softKnee(value: Float): Float {
         val abs = kotlin.math.abs(value)
-        if (abs <= 0.99f) return value
+        if (abs <= KNEE) return value
         val sign = if (value < 0f) -1f else 1f
-        val limited = 0.99f + 0.01f * kotlin.math.tanh(((abs - 0.99f) / 0.01f).toDouble()).toFloat()
+        val span = 1f - KNEE
+        val limited = KNEE + span * kotlin.math.tanh(((abs - KNEE) / span).toDouble()).toFloat()
         return sign * limited
     }
 

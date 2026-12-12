@@ -39,6 +39,7 @@ import io.legado.app.help.DefaultData
 import io.legado.app.help.DispatchersMonitor
 import io.legado.app.help.LifecycleHelp
 import io.legado.app.help.RuleBigDataHelp
+import io.legado.app.help.StartupCost
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.AppearanceKitManager
@@ -62,6 +63,7 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isDebuggable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -96,13 +98,16 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        StartupCost.begin()
         CrashHandler(this)
         if (isDebuggable) {
             ThreadUtils.setThreadAssertsDisabledForTesting(true)
         }
         repairReaderDataBeforeUi()
+        StartupCost.mark("数据库")
         oldConfig = Configuration(resources.configuration)
         applyDayNightInit(this)
+        StartupCost.mark("主题与配置")
         registerActivityLifecycleCallbacks(LifecycleHelp)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         Coroutine.async {
@@ -111,8 +116,6 @@ class App : Application() {
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
-            //预下载Cronet so
-            Cronet.preDownload()
             createNotificationChannels()
             LiveEventBus.config()
                 .lifecycleObserverAlwaysActive(true)
@@ -127,35 +130,48 @@ class App : Application() {
             initRhino()
             //初始化封面
             BookCover.toString()
-            //清除过期数据
-            appDb.cacheDao.clearDeadline(System.currentTimeMillis())
-            if (getPrefBoolean(PreferKey.autoClearExpired, true)) {
-                val clearTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
-                appDb.searchBookDao.clearExpired(clearTime)
-            }
-            appDb.searchBookDao.clearUnsafeRows()
-            RuleBigDataHelp.clearInvalid()
-            BookHelp.clearInvalidCache()
-            Backup.clearCache()
-            ReadBookConfig.clearBgAndCache()
-//            ThemeConfig.clearBg() //每次手动切换主题时清理多余图片
-            //初始化简繁转换引擎
-            when (AppConfig.chineseConverterType) {
-                1 -> {
-                    ChineseUtils.fixT2sDict()
-                    ChineseUtils.preLoad(true, TransType.TRADITIONAL_TO_SIMPLE)
-                }
-
-                2 -> ChineseUtils.preLoad(true, TransType.SIMPLE_TO_TRADITIONAL)
-            }
-            //调整排序序号
-            SourceHelp.adjustSortNumber()
-            //同步阅读记录
-            if (AppConfig.syncBookProgress) {
-                AppCloudStorage.downloadAllBookProgress()
-            }
             AutoTaskService.restoreSchedule(appCtx)
         }
+        // 首屏优先：下面这些不着急的事等界面起来再补。
+        // 原来它们全都挤在启动协程里，和首屏抢 CPU，表现就是启动卡半天，
+        // 而且空数据库也一样卡，因为干的活跟数据多少没关系。
+        Coroutine.async {
+            delay(4000)
+            runCatching { Cronet.preDownload() }
+            runCatching {
+                when (AppConfig.chineseConverterType) {
+                    1 -> {
+                        ChineseUtils.fixT2sDict()
+                        ChineseUtils.preLoad(true, TransType.TRADITIONAL_TO_SIMPLE)
+                    }
+
+                    2 -> ChineseUtils.preLoad(true, TransType.SIMPLE_TO_TRADITIONAL)
+                }
+            }
+            runCatching { appDb.cacheDao.clearDeadline(System.currentTimeMillis()) }
+            runCatching {
+                if (getPrefBoolean(PreferKey.autoClearExpired, true)) {
+                    val clearTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+                    appDb.searchBookDao.clearExpired(clearTime)
+                }
+            }
+            runCatching { appDb.searchBookDao.clearUnsafeRows() }
+            runCatching { RuleBigDataHelp.clearInvalid() }
+            runCatching { BookHelp.clearInvalidCache() }
+            runCatching { Backup.clearCache() }
+            runCatching { ReadBookConfig.clearBgAndCache() }
+        }
+        // 书源排序检查和云端进度同步更靠后，避免刚进应用时扫全表
+        Coroutine.async {
+            delay(8000)
+            runCatching { SourceHelp.adjustSortNumber() }
+            runCatching {
+                if (AppConfig.syncBookProgress) {
+                    AppCloudStorage.downloadAllBookProgress()
+                }
+            }
+        }
+        StartupCost.finish()
     }
 
     private fun repairReaderDataBeforeUi() {

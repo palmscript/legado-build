@@ -150,7 +150,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private companion object {
         /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
-        const val TONE_CACHE_VERSION = "tone-v18"
+        const val TONE_CACHE_VERSION = "tone-v19"
     }
     /**
      * 听感处理结果的目录。
@@ -1144,13 +1144,13 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun noteSystemSynthesisFailure() {
         systemSynthesisFailures++
         ReadAloudToneDiagnostics.record("合成失败：语音库没有产出音频，已用静音占位")
-        if (systemSynthesisFailures >= 3 && AppConfig.sysVoiceEnhance) {
+        // 连续失败只做本次降级，不改用户的增强开关。
+        // 改了开关就等于永久放弃听感处理，用户看到的是“对某些语音库就是没效果”。
+        if (systemSynthesisFailures >= 3) {
             systemSynthesisFailures = 0
-            AppConfig.sysVoiceEnhance = false
+            ReadAloudToneDiagnostics.record("连续三次合成失败，本次改回直接播报，开关保持开启")
+            AppLog.put("系统语音合成连续失败，本次降级为直接播报，增强开关未关闭")
             ReadAloud.upReadAloudClass()
-            ReadAloudToneDiagnostics.record("连续三次合成失败，已自动关闭系统语音增强")
-            AppLog.put("系统语音合成连续失败，已自动关闭系统语音增强并切回直接播报")
-            // 服务不主动退出的话，类换了但跑着的还是这个服务，结果就是之后一直没声音
             ReadAloud.stop(this)
         }
     }

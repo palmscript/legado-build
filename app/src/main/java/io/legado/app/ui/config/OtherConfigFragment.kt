@@ -11,6 +11,7 @@ import io.legado.app.base.BaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.AppFreezeMonitor
+import io.legado.app.help.StartupCost
 import io.legado.app.help.DispatchersMonitor
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.EpubReadEnginePolicy
@@ -165,6 +166,16 @@ class OtherConfigFragment : ComposeSettingFragment() {
 
     private fun otherSettingItems(): List<SettingItemSpec> {
         return listOf(
+            SettingActionSpec(
+                key = "startup_cost",
+                title = "上次启动耗时",
+                summary = StartupCost.summary,
+                onClick = {
+                    android.widget.Toast.makeText(
+                        requireContext(), StartupCost.summary, android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            ),
             SettingActionSpec(
                 key = PreferKey.contentSelectMenuConfig,
                 title = getString(R.string.content_select_menu_config),

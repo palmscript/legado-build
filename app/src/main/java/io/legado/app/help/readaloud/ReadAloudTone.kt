@@ -3,10 +3,13 @@ package io.legado.app.help.readaloud
 import kotlin.math.pow
 
 /**
- * 听感的公共参数表：八段频点 + 各档增益 + 谐波注入 + 整体预增益。
+ * 听感的公共参数表：八段频点 + 各档增益 + 整体预增益。
  *
- * 频点按读屏软件的自定义听感方案对齐（100、180、320、500、1k、2k、4k、6k），
- * 这样“澎湃低音”这类档位提升的是手机扬声器真能放出来的区域，而不是 100Hz 以下。
+ * 频点按读屏软件的自定义听感方案对齐（100、180、320、500、1k、2k、4k、6k）。
+ * 每档的骨架都一样：低频往上抬、1kHz 往下压、4kHz 以上基本不动。
+ * 之所以不砍高频：低频感是低频抬升和中频下压拉出来的相对关系，
+ * 把高频削掉只会让整体塌下去，听起来发闷、发扁、没有圆润感。
+ * 全程幅度压在正负六分贝出头，预增益最多扣两分贝。
  */
 object ReadAloudTone {
 
@@ -21,31 +24,39 @@ object ReadAloudTone {
 
     class Profile(
         val gains: FloatArray,
-        /** 低频谐波注入量，0~0.6；手机小喇叭靠它产生“有低音”的错觉 */
+        /** 低频谐波注入量，当前一律为 0，留字段兼容旧调用 */
         val harmonic: Float,
-        /** 整体预增益，dB；抬得越高扣得越多，避免削波后发糊 */
+        /** 整体预增益，dB；只用来给峰值留一点余地，不做大负增益兜底 */
         val preGainDb: Float
     )
 
     private val original = Profile(
         floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f, 0f
     )
+
+    /** 温润均衡：低频缓升，千赫轻压，高频微抬，整体没有明显偏向 */
     private val balanced = Profile(
-        floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, -3f, -5f), 0f, 0f
-    )
-    private val bright = Profile(
-        floatArrayOf(-1f, -1f, -1f, 0f, 1f, 3f, 3f, 2f), 0f, -1f
-    )
-    private val thick = Profile(
-        floatArrayOf(1f, 1f, 2f, 3f, 1f, -1f, -4f, -6f), 0f, -2f
-    )
-    private val bass = Profile(
-        floatArrayOf(3f, 3f, 2f, 2f, 0f, -2f, -3f, -5f), 0f, -2f
+        floatArrayOf(2.4f, 3.9f, 1.8f, -0.6f, -2.1f, -1.2f, 0.6f, 1.2f), 0f, 0f
     )
 
-    /** 诊断档：只把 1kHz、2kHz 各抬 6dB，听不出变化就说明处理没落到音频上 */
+    /** 通透高亮：中高频抬起来，低频也跟着抬，亮而不闷 */
+    private val bright = Profile(
+        floatArrayOf(3.6f, 2.4f, 1.2f, 0.6f, -2.1f, 0.6f, 2.4f, 1.2f), 0f, -2f
+    )
+
+    /** 醇厚饱满：低频与五百赫兹同时抬，千赫不压反抬，中间那段变厚 */
+    private val thick = Profile(
+        floatArrayOf(4.5f, 3.9f, 1.2f, 3.0f, 1.6f, -2.4f, 0.9f, 0.6f), 0f, -2f
+    )
+
+    /** 澎湃低音：低频推到底，两千赫兹以下全抬，四五千赫兹只轻降 */
+    private val bass = Profile(
+        floatArrayOf(6.6f, 4.8f, 3.3f, 0f, 0f, -2.4f, -0.9f, -0.6f), 0f, -2f
+    )
+
+    /** 诊断档：只把 1kHz、2kHz 各抬 4dB，听不出变化就说明处理没落到音频上 */
     private val test = Profile(
-        floatArrayOf(0f, 0f, 0f, 0f, 6f, 6f, 0f, 0f), 0f, -1f
+        floatArrayOf(0f, 0f, 0f, 0f, 4f, 4f, 0f, 0f), 0f, 0f
     )
 
     fun profileOf(preset: String): Profile {
@@ -63,10 +74,14 @@ object ReadAloudTone {
 }
 
 /**
- * 八段并联带通均衡，外加低频谐波注入。
+ * 八段并联带通均衡。
  *
  * 每段用状态变量滤波器，中心频率与带宽固定，增益随时可改；
- * 状态保存在实例里，换段朗读时调用 [reset]，避免上一段的尾巴串到下一段。
+ * 状态保存在实例里，换句朗读时调用 [reset]，避免上一句的尾巴串到下一句。
+ *
+ * 关键一条：中心频率离奈奎斯特太近的频段整段跳过，不参与运算。
+ * 采样率低的时候（引擎常常只给 8k、16k），硬算这些频段的系数会发散，
+ * 或者退化成一个极窄的共振峰，灌进喇叭就是尖锐、破音、有时直接没声。
  */
 class ReadAloudToneFilter {
 
@@ -75,25 +90,40 @@ class ReadAloudToneFilter {
     private val a1 = FloatArray(8)
     private val a2 = FloatArray(8)
     private val a3 = FloatArray(8)
+    private val skipped = BooleanArray(8)
 
     private var gains = FloatArray(8) { 1f }
-    private var harmonic = 0f
     private var preGain = 1f
     private var sampleRate = 0
 
-    /** 拓扑变换状态变量滤波器，对高中心频率（6kHz）也稳定 */
+    /** 本次配置跳过了几个频段，写进诊断用 */
+    var skippedBands = 0
+        private set
+
     fun configure(sampleRate: Int) {
         if (sampleRate == this.sampleRate && sampleRate > 0) return
         this.sampleRate = sampleRate
         val rate = sampleRate.coerceAtLeast(8000).toFloat()
+        val nyquist = rate * 0.5f
         val k = 0.35f
+        var skip = 0
         for (i in 0 until 8) {
-            val fc = ReadAloudTone.bandCenters[i].coerceAtMost(rate * 0.45f)
-            val g = kotlin.math.tan(Math.PI * fc / rate).toFloat()
+            val fc = ReadAloudTone.bandCenters[i]
+            val usable = fc <= nyquist * 0.87f
+            skipped[i] = !usable
+            if (!usable) {
+                skip++
+                a1[i] = 0f
+                a2[i] = 0f
+                a3[i] = 0f
+                continue
+            }
+            val g = kotlin.math.tan(Math.PI.toFloat() * fc / rate)
             a1[i] = 1f / (1f + g * (g + k))
             a2[i] = g * a1[i]
             a3[i] = g * a2[i]
         }
+        skippedBands = skip
         reset()
     }
 
@@ -104,7 +134,6 @@ class ReadAloudToneFilter {
             next[i] = ReadAloudTone.dbToGain(profile.gains[i])
         }
         gains = next
-        harmonic = profile.harmonic
         preGain = ReadAloudTone.dbToGain(profile.preGainDb)
     }
 
@@ -116,15 +145,15 @@ class ReadAloudToneFilter {
     fun process(input: Float): Float {
         var sum = input
         for (i in 0 until 8) {
+            if (skipped[i]) continue
+            val gain = gains[i]
+            if (gain == 1f) continue
             val v3 = input - ic2[i]
             val v1 = a1[i] * ic1[i] + a2[i] * v3
             val v2 = ic2[i] + a2[i] * ic1[i] + a3[i] * v3
             ic1[i] = 2f * v1 - ic1[i]
             ic2[i] = 2f * v2 - ic2[i]
-            val gain = gains[i]
-            if (gain != 1f) {
-                sum += (gain - 1f) * v1
-            }
+            sum += (gain - 1f) * v1
         }
         return sum * preGain
     }
