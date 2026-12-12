@@ -234,7 +234,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private val bottomGlassPulseInterpolator by lazy { AccelerateDecelerateInterpolator() }
     private var liquidGlassReady = false
     private val liquidGlassWarmupRunnables = arrayListOf<Runnable>()
-    private val liquidGlassWarmupDelays = longArrayOf(48L, 180L, 420L, 900L)
+    // 上游原本在 48/180/420/900 毫秒各预热一次，为的是躲开“启动后被延迟重绑覆盖为空采样”。
+    // 但前三次和最后一次画出来的结果完全一样，等于三次重复测量加重建。
+    // 只保留最后一次：观感没有任何差别，白烧的那三次省掉。
+    private val liquidGlassWarmupDelays = longArrayOf(900L)
     private val liquidGlassSetupRunnable = Runnable {
         if (!isFinishing && !isDestroyed && !isSidebarMode()) {
             setupLiquidGlass()
