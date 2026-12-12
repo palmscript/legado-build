@@ -150,7 +150,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private companion object {
         /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
-        const val TONE_CACHE_VERSION = "tone-v17"
+        const val TONE_CACHE_VERSION = "tone-v18"
     }
     /**
      * 听感处理结果的目录。
@@ -159,17 +159,8 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 就不会重新合成，也不会有第二次处理的机会。所以参数一改就必须换目录，
      * 否则听到的永远是上一个版本处理完的残骸。
      */
-    @Volatile
-    private var toneCacheRootCleaned = false
-
     private fun ttsFolderPath(): String {
         val root = File(cacheDir, "httpTTS")
-        if (!toneCacheRootCleaned) {
-            root.listFiles()?.forEach { child ->
-                if (child.name != TONE_CACHE_VERSION) child.deleteRecursively()
-            }
-            toneCacheRootCleaned = true
-        }
         val dir = File(File(root, TONE_CACHE_VERSION), AppConfig.readAloudTonePreset)
         FileUtils.createFolderIfNotExist(dir.absolutePath)
         return dir.absolutePath + File.separator
@@ -229,6 +220,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onDestroy() {
+        runCatching { systemTts?.stop() }
+        runCatching { systemTts?.shutdown() }
+        systemTts = null
+        systemTtsReady = false
         super.onDestroy()
         downloadTask?.cancel()
         exoPlayer.release()
@@ -994,6 +989,51 @@ class HttpReadAloudService : BaseReadAloudService(),
         return "$engineType|$engineValue|$toneID|$speakerName"
     }
 
+    /** 系统语音引擎实例：整个服务只留一个，不再每合成一句就新建再销毁 */
+    @Volatile
+    private var systemTts: TextToSpeech? = null
+    @Volatile
+    private var systemTtsEngineKey: String? = null
+    @Volatile
+    private var systemTtsReady = false
+
+    /** 同一个引擎实例不能同时合成两句，否则互相打断，表现就是“读一个字就断” */
+    private val systemTtsMutex = Mutex()
+
+    private suspend fun ensureSystemTts(engine: String?): TextToSpeech? {
+        val key = engine.orEmpty()
+        val existing = systemTts
+        if (existing != null && systemTtsReady && systemTtsEngineKey == key) {
+            return existing
+        }
+        // 换引擎才释放旧实例：频繁创建销毁会把引擎自身的服务进程拖垮，
+        // 拖垮之后连屏幕阅读器和别的朗读一起没声音。
+        withContext(Main) {
+            runCatching { systemTts?.stop() }
+            runCatching { systemTts?.shutdown() }
+            systemTts = null
+            systemTtsReady = false
+            systemTtsEngineKey = key
+        }
+        val initResult = CompletableDeferred<Int>()
+        val created = withContext(Main) {
+            if (engine.isNullOrBlank()) {
+                TextToSpeech(this@HttpReadAloudService) { initResult.complete(it) }
+            } else {
+                TextToSpeech(this@HttpReadAloudService, { st -> initResult.complete(st) }, engine)
+            }
+        }
+        val status = runCatching { withTimeout(20_000L) { initResult.await() } }.getOrNull()
+        if (status != TextToSpeech.SUCCESS) {
+            withContext(Main) { runCatching { created.shutdown() } }
+            ReadAloudToneDiagnostics.record("合成失败：语音库初始化不起来")
+            return null
+        }
+        systemTts = created
+        systemTtsReady = true
+        return created
+    }
+
     private suspend fun synthesizeSystemSpeakFile(
         fileName: String,
         speakText: String,
@@ -1006,24 +1046,13 @@ class HttpReadAloudService : BaseReadAloudService(),
             ReadAloudToneDiagnostics.record("缓存复用：${AppConfig.readAloudTonePreset} 这句没有重新合成")
             return true
         }
-        return runCatching {
-            val engine = resolveSystemTtsEngine(route.engineValue)
-            val initResult = CompletableDeferred<Int>()
-            val tts = withContext(Main) {
-                if (engine.isNullOrBlank()) {
-                    TextToSpeech(this@HttpReadAloudService) { status ->
-                        initResult.complete(status)
-                    }
-                } else {
-                    TextToSpeech(this@HttpReadAloudService, { status ->
-                        initResult.complete(status)
-                    }, engine)
-                }
-            }
-            try {
-                if (withTimeout(20_000L) { initResult.await() } != TextToSpeech.SUCCESS) {
-                    return@runCatching false
-                }
+        val tts = ensureSystemTts(resolveSystemTtsEngine(route.engineValue))
+        if (tts == null) {
+            noteSystemSynthesisFailure()
+            return false
+        }
+        return systemTtsMutex.withLock {
+            runCatching {
                 if (!AppConfig.ttsFlowSys) {
                     tts.setSpeechRate((AppConfig.ttsSpeechRate + 5) / 10f)
                 }
@@ -1046,31 +1075,28 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
                 })
                 val params = Bundle()
-                val result = tts.synthesizeToFile(speakText, params, file, utteranceId)
-                if (result == TextToSpeech.ERROR) return@runCatching false
+                if (tts.synthesizeToFile(speakText, params, file, utteranceId) == TextToSpeech.ERROR) {
+                    ReadAloudToneDiagnostics.record("合成失败：语音库拒绝写入文件")
+                    return@runCatching false
+                }
                 val synthesized = withTimeout(120_000L) { done.await() } &&
                     file.exists() && file.length() > 0L
                 if (synthesized) {
                     systemSynthesisFailures = 0
-                    ReadAloudToneDiagnostics.record("合成成功：" + file.length() / 1024 + "KB，准备处理")
+                    ReadAloudToneDiagnostics.record("合成成功：" + file.length() / 1024 + "KB")
                     // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
                     if (ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)) {
                         toneHandledInFile = true
                     }
+                    true
                 } else {
+                    file.takeIf { it.exists() && it.length() <= 0L }?.delete()
+                    ReadAloudToneDiagnostics.record("合成失败：语音库没有产出音频")
                     noteSystemSynthesisFailure()
+                    false
                 }
-                synthesized
-            } finally {
-                withContext(Main) {
-                    tts.stop()
-                    tts.shutdown()
-                }
-            }
-        }.onFailure {
-            file.takeIf { it.exists() && it.length() <= 0L }?.delete()
-            AppLog.put("系统 TTS 合成失败，使用静音占位\n${it.localizedMessage ?: it.javaClass.simpleName}", it)
-        }.getOrDefault(false)
+            }.getOrDefault(false)
+        }
     }
 
     private fun resolveSystemTtsEngine(engineValue: String): String? {
@@ -1122,7 +1148,10 @@ class HttpReadAloudService : BaseReadAloudService(),
             systemSynthesisFailures = 0
             AppConfig.sysVoiceEnhance = false
             ReadAloud.upReadAloudClass()
+            ReadAloudToneDiagnostics.record("连续三次合成失败，已自动关闭系统语音增强")
             AppLog.put("系统语音合成连续失败，已自动关闭系统语音增强并切回直接播报")
+            // 服务不主动退出的话，类换了但跑着的还是这个服务，结果就是之后一直没声音
+            ReadAloud.stop(this)
         }
     }
 
