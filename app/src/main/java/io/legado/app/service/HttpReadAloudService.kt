@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.net.toUri
@@ -186,6 +188,23 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var downloadTask: Coroutine<*>? = null
     private var playIndexJob: Job? = null
     private var playErrorNo = 0
+
+    /** 用户要播、但音频还没进播放列表的那一句；合成回来后会自己接上 */
+    private var pendingCueIndex: Int? = null
+
+    /** 被读屏等外部声音抢占后延迟检查一次，确认是不是真的停了 */
+    private val resumeCheckHandler = Handler(Looper.getMainLooper())
+
+    private val resumeCheckRunnable = Runnable {
+        runCatching {
+            if (pause) return@runCatching
+            if (exoPlayer.mediaItemCount <= 0) return@runCatching
+            if (exoPlayer.playbackState == Player.STATE_ENDED) return@runCatching
+            if (!exoPlayer.isPlaying) {
+                exoPlayer.play()
+            }
+        }
+    }
     private val downloadTaskActiveLock = Mutex()
 
     private data class NextChapterSpeechPlan(
@@ -245,6 +264,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             ReadBook.readAloud()
         } else {
             super.play()
+            // 首句也要走一遍音量与语速适配，否则第一句和第二句声音对不上
+            applySpeakerVolume(nowSpeak)
             if (AppConfig.streamReadAloudAudio) {
                 downloadAndPlayAudiosStream()
             } else {
@@ -255,6 +276,8 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun playStop() {
         downloadTask?.cancel()
+        pendingCueIndex = null
+        resumeCheckHandler.removeCallbacks(resumeCheckRunnable)
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         exoPlayer.volume = 1f
@@ -285,12 +308,16 @@ class HttpReadAloudService : BaseReadAloudService(),
             mediaItemCueIndex(exoPlayer.getMediaItemAt(index)) == targetIndex
         }
         if (mediaIndex == null) {
-            playStop()
+            // 音频还没进播放列表：可能是合成还没回来，也可能是跳到了还没生成的句子。
+            // 以前的写法在这里直接 playStop()，而 playStop 会 cancel 掉 downloadTask，
+            // 等于把自己的合成任务掐死，于是首句永远等不到，只能让用户点第二次。
+            // 现在只记下想播的句子，等播放列表真正更新后再自己接上。
+            pendingCueIndex = targetIndex
             syncToCueIndex(targetIndex)
             upTtsProgress(readAloudNumber + 1)
-            if (play) {
-                play()
-            } else {
+            if (!play) {
+                pendingCueIndex = null
+                playStop()
                 pageChanged = true
                 postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED, playing = false)
             }
@@ -315,6 +342,32 @@ class HttpReadAloudService : BaseReadAloudService(),
             super.pauseReadAloud(abandonFocus = false)
             postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED, playing = false)
         }
+        upPlayPos()
+    }
+
+    /**
+     * 想把等的那一句接上：音频已进播放列表就跳过去起播。
+     * 没等到就继续等下一轮时间线更新，不取消任何任务。
+     */
+    private fun startPendingCue() {
+        val pending = pendingCueIndex ?: return
+        val index = (0 until exoPlayer.mediaItemCount).firstOrNull { i ->
+            mediaItemCueIndex(exoPlayer.getMediaItemAt(i)) == pending
+        } ?: return
+        pendingCueIndex = null
+        playIndexJob?.cancel()
+        syncToCueIndex(pending)
+        // 首句以前没走过这一层，音量一直是默认值，第二句才切到学习到的增益
+        applySpeakerVolume(pending)
+        upTtsProgress(readAloudNumber + 1)
+        exoPlayer.seekTo(index, 0L)
+        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            exoPlayer.prepare()
+        }
+        if (!pause) {
+            exoPlayer.play()
+        }
+        postExoPlaybackPhase()
         upPlayPos()
     }
 
@@ -1328,6 +1381,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 if (!timeline.isEmpty && exoPlayer.playbackState == Player.STATE_IDLE) {
                     exoPlayer.prepare()
                 }
+                // 等的那一句合成回来了，接上接着播，不用等用户再点一次
+                startPendingCue()
             }
 
             else -> {}
@@ -1369,6 +1424,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         postExoPlaybackPhase()
         if (isPlaying) {
             upPlayPos()
+        }
+        // 被读屏、来电这类外部声音顶停时，隔一会儿自己接回去。
+        // 用户主动暂停（pause 为真）不在这里管。
+        resumeCheckHandler.removeCallbacks(resumeCheckRunnable)
+        if (!isPlaying && !pause) {
+            resumeCheckHandler.postDelayed(resumeCheckRunnable, 1500L)
         }
     }
 

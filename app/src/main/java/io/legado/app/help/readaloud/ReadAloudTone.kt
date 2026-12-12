@@ -112,7 +112,10 @@ class ReadAloudToneFilter {
         var skip = 0
         for (i in 0 until 8) {
             val fc = ReadAloudTone.bandCenters[i]
-            val usable = fc <= nyquist * 0.87f
+            // 采信上限从 0.87 收到 0.75：16k 采样的奈奎斯特是 8k，
+            // 6000Hz 那一段贴着边缘，Q=1 的带通在边缘相位畸变最重，
+            // 它就是残余爆音的来源。收窄之后 6k 在 16k 下直接跳过，不再硬算。
+            val usable = fc <= nyquist * 0.75f
             skipped[i] = !usable
             if (!usable) {
                 skip++

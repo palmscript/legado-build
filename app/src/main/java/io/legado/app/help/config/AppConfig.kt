@@ -1289,21 +1289,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefInt(PreferKey.readAloudSpeedBoost, 0)
         set(value) = appCtx.putPrefInt(PreferKey.readAloudSpeedBoost, value.coerceIn(0, 4))
 
-    /** 低频（300Hz 以下）增益偏移，0..12 对应 -6..+6 dB */
-    var readAloudToneLow: Int
-        get() = appCtx.getPrefInt(PreferKey.readAloudToneLow, 6)
-        set(value) = appCtx.putPrefInt(PreferKey.readAloudToneLow, value.coerceIn(0, 12))
-
-    /** 中频（1~2kHz）增益偏移，0..12 对应 -6..+6 dB */
-    var readAloudToneMid: Int
-        get() = appCtx.getPrefInt(PreferKey.readAloudToneMid, 6)
-        set(value) = appCtx.putPrefInt(PreferKey.readAloudToneMid, value.coerceIn(0, 12))
-
-    /** 高频（3kHz 以上）增益偏移，0..12 对应 -6..+6 dB */
-    var readAloudToneHigh: Int
-        get() = appCtx.getPrefInt(PreferKey.readAloudToneHigh, 6)
-        set(value) = appCtx.putPrefInt(PreferKey.readAloudToneHigh, value.coerceIn(0, 12))
-
     /** 朗读音频通道：media 走媒体音量，accessibility 走无障碍音量 */
     var readAloudAudioChannel: String
         get() = appCtx.getPrefString(PreferKey.readAloudAudioChannel, "media") ?: "media"

@@ -14,7 +14,7 @@ object ReadAloudWavTone {
     private const val VOICED_CHANNELS = 2
 
     /** 限幅阈值：留一点余量，顶着满刻度播有些机型会判故障直接切喇叭 */
-    private const val LIMIT_THRESHOLD = 0.9f
+    private const val LIMIT_THRESHOLD = 0.85f
 
     /** 限幅释放时间：0.05 秒，压下去之后慢慢放回来，避免“抽气”感 */
     private const val RELEASE_SECONDS = 0.05f

@@ -75,6 +75,7 @@ echo "sdk.dir=$SDK_DIR" > local.properties
 log "开始构建 optimized APK（同包名同证书可覆盖升级，关闭 debuggable 以启用 AOT 编译）"
 chmod +x gradlew
 ./gradlew :app:assembleOptimized --no-daemon --stacktrace \
+  -Pabi=arm64-v8a \
   -PRELEASE_STORE_FILE="$PWD/app/ci-debug.keystore" \
   -PRELEASE_STORE_PASSWORD=legado-ci-debug \
   -PRELEASE_KEY_ALIAS=legado-ci-debug \

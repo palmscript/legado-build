@@ -114,7 +114,11 @@ class App : Application() {
             RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
             RestoreJournal.markStableIfPending()
             // 数据修复挪到这里：不占主线程，但仍然在同一次启动内完成
-            runCatching { ReaderDataRepair.repairOnAppStart() }
+            // 库里一本书都没有（首次安装、或从没导入过书），这些修复没有对象可修，
+            // 空跑一遍只是白读几轮表，直接跳过。
+            if (runCatching { appDb.bookDao.allBookCount }.getOrDefault(0) > 0) {
+                runCatching { ReaderDataRepair.repairOnAppStart() }
+            }
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
