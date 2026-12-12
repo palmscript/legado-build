@@ -118,6 +118,24 @@ android {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
         }
+        // 优化构建：与 debug 同包名、同证书，可直接覆盖升级，但关掉 debuggable，
+        // 让系统在安装时做 AOT 编译，冷启动走机器码而不是 JIT 解释。
+        // R8 暂不开——上游自己的 release 也是 minifyEnabled false，规则没在真实构建里验证过，
+        // 贸然开启会把反射链上的类删掉，编译不报错、运行时才崩。
+        optimized {
+            if (project.hasProperty("RELEASE_STORE_FILE")) {
+                signingConfig signingConfigs.myConfig
+            }
+            manifestPlaceholders.put("app_name", "@string/app_launcher_name")
+
+            applicationIdSuffix '.debug'
+            versionNameSuffix 'debug'
+            debuggable false
+            minifyEnabled false
+            shrinkResources = false
+            zipAlignEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
+        }
     }
     //noinspection GrDeprecatedAPIUsage
     flavorDimensions = ['mode']

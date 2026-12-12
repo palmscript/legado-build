@@ -72,9 +72,9 @@ log "写入 local.properties"
 echo "sdk.dir=$SDK_DIR" > local.properties
 
 # ---------- 构建 ----------
-log "开始构建 debug APK（使用仓库内固定调试证书，保证跨次构建签名一致，可覆盖升级不丢数据）"
+log "开始构建 optimized APK（同包名同证书可覆盖升级，关闭 debuggable 以启用 AOT 编译）"
 chmod +x gradlew
-./gradlew :app:assembleDebug --no-daemon --stacktrace \
+./gradlew :app:assembleOptimized --no-daemon --stacktrace \
   -PRELEASE_STORE_FILE="$PWD/app/ci-debug.keystore" \
   -PRELEASE_STORE_PASSWORD=legado-ci-debug \
   -PRELEASE_KEY_ALIAS=legado-ci-debug \
