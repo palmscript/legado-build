@@ -131,7 +131,7 @@ android {
             applicationIdSuffix '.debug'
             versionNameSuffix 'debug'
             debuggable false
-            minifyEnabled false
+            minifyEnabled true
             shrinkResources = false
             zipAlignEnabled true
             // 子模块（:modules:book、:modules:rhino 等）只有 debug/release 两套变体，
