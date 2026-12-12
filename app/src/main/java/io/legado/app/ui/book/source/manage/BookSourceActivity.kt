@@ -1357,10 +1357,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             // 中途停滞收尾的情况：问一句要不要把没回来的那几条再跑一遍
             if (pending > 0 && CheckResultStore.lastPendingIds.isNotEmpty()) {
                 alert(
-                    "校验没有全部完成",
-                    "还有 $pending 条没等到结果。要重跑这几条，还是先看已有结果？重跑只跑没回来的，不会从头再来一遍。"
+                    "校验中断",
+                    "$pending 条未返回，是否重跑？"
                 ) {
-                    positiveButton("重跑这几条") {
+                    positiveButton("确定") {
                         val ids = CheckResultStore.lastPendingIds
                         val sources = appDb.bookSourceDao.getBookSourcesByIds(ids)
                         if (sources.isEmpty()) {
@@ -1370,7 +1370,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             CheckSource.start(this@BookSourceActivity, sources)
                         }
                     }
-                    negativeButton("先看已有结果") {
+                    negativeButton("取消") {
                         CheckResultStore.lastPendingIds = emptyList()
                     }
                 }
