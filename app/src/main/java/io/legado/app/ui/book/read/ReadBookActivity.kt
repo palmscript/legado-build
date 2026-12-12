@@ -6048,6 +6048,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             ReadAloudAppCapsuleHost.updateReadBookPanelActive(false)
         }
         clearRestoreProcessState()
+        // 退出阅读页就停朗读：返回书架、退出应用、从最近任务划掉都算。
+        // 切到别的应用或锁屏时这里不会执行，听书照旧。
+        if (isFinishing && !isChangingConfigurations) {
+            runCatching { ReadAloud.stop(this) }
+        }
         super.onDestroy()
         epubCoreRequestSeq++
         epubCoreLayoutReadyActionGate.cancel()

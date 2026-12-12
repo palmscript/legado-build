@@ -62,6 +62,7 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.ActivityMainBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.AppCloudStorage
+import io.legado.app.help.StartupCost
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.MainBottomNavConfig
@@ -315,6 +316,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 }
             }
         }
+        // 首屏可见才落这一版计时：进程到界面能用一共花了多少，一眼看清
+        binding.root.post { StartupCost.firstFrame("主界面首帧") }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -610,6 +613,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         if (isFinishing || isDestroyed || isSidebarMode()) return
         clearLiquidGlassCallbacks()
         scheduleLiquidGlassSetup()
+        // 精简界面特效下玻璃层已经整个关掉，再分四批预热只是白烧 CPU
+        if (AppConfig.isLiteUi) return
         liquidGlassWarmupDelays.forEach { delay ->
             val runnable = Runnable {
                 if (!isFinishing && !isDestroyed && !isSidebarMode()) {
@@ -634,6 +639,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun setupMainBackgroundLayer() {
         binding.contentContainer.setBackgroundColor(MainThemeBackgroundState.signature(this).fallbackColor)
+        // 精简界面特效下不挂这层 Compose 背景：它要在启动阶段合成一次（含模糊），
+        // 低端机上光这一笔就是一两秒，而且渲染资源一直占着内存。
+        if (AppConfig.isLiteUi) return
         binding.liquidGlassSampleBackground.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
@@ -1443,7 +1451,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 bottomNavigationIndicatorContainer,
                 bottomIndicatorCornerRadius
             )
-            if (AppConfig.isEInkMode) {
+            if (AppConfig.isEInkMode || AppConfig.isLiteUi) {
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorContainer.visibility = android.view.View.GONE
                 bottomNavigationIndicatorGlassView.visibility = android.view.View.GONE

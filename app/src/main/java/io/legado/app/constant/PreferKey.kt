@@ -114,6 +114,9 @@ object PreferKey {
     const val readAloudSpeakerLoudnessEnabled = "readAloudSpeakerLoudnessEnabled"
     const val readAloudTonePreset = "readAloudTonePreset"
     const val sysVoiceEnhance = "sysVoiceEnhance"
+
+    /** 精简界面特效：关掉主界面的液态玻璃与 Compose 背景层，省启动时间和内存 */
+    const val liteUi = "liteUi"
     const val readAloudSpeedBoost = "readAloudSpeedBoost"
     const val readAloudToneLow = "readAloudToneLow"
     const val readAloudToneMid = "readAloudToneMid"

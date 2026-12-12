@@ -1309,6 +1309,17 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.readAloudAudioChannel, "media") ?: "media"
         set(value) = appCtx.putPrefString(PreferKey.readAloudAudioChannel, value)
 
+    /**
+     * 精简界面特效：默认开启。
+     *
+     * 主界面那层液态玻璃是 Compose 绘制加模糊，启动时要额外合成一次，
+     * 还要分四批预热测量，低端机上这一笔就是一两秒，内存也一直占着。
+     * 关掉之后只走纯色底，阅读页不受任何影响。
+     */
+    var isLiteUi: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.liteUi, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.liteUi, value)
+
     var readAloudTonePreset: String
         get() = appCtx.getPrefString(PreferKey.readAloudTonePreset, "balanced") ?: "balanced"
         set(value) = appCtx.putPrefString(PreferKey.readAloudTonePreset, value)

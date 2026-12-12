@@ -1,5 +1,7 @@
 package io.legado.app.help
 
+import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefString
@@ -8,12 +10,12 @@ import splitties.init.appCtx
 /**
  * 记录上一次启动各阶段花了多少时间。
  *
- * 为什么要有这个：启动慢到底慢在哪，靠感觉判断不了。
- * 这里只做两件事——在主线程的关键节点打点，把结果写进配置；
- * 用户进“其它设置”就能听到上次启动的总耗时和分项。
+ * 为什么要从“进程创建”算起：启动慢到底慢在哪，靠感觉判断不了。
+ * 早先只从 Application.onCreate 第一行开始算，看不到类加载、dex 校验这一截，
+ * 而那一截恰恰是低端机上最容易被忽略的一段。现在起点换成进程创建时刻，
+ * 终点分两处：应用初始化结束、首屏可见。两者一减，就知道是代码慢还是界面慢。
  *
- * 只在主线程走过的那一段计时，后台协程不计入，
- * 因为后台任务再多也不该让界面转圈。
+ * 用户进“其它设置 → 上次启动耗时”能听到完整分项。
  */
 object StartupCost {
 
@@ -22,20 +24,44 @@ object StartupCost {
     private var origin = 0L
     private val marks = LinkedHashMap<String, Long>()
 
+    private val startPoint: Long
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Process.getStartElapsedRealtime()
+        } else {
+            SystemClock.elapsedRealtime()
+        }
+
+    private fun cost(): Long = SystemClock.elapsedRealtime() - origin
+
     fun begin() {
-        origin = SystemClock.uptimeMillis()
+        origin = startPoint
         marks.clear()
     }
 
     fun mark(label: String) {
         if (origin <= 0L) return
-        marks[label] = SystemClock.uptimeMillis() - origin
+        marks[label] = cost()
     }
 
+    /** Application 走完先落一版；首屏出来后会被带首屏数据的版本覆盖 */
     fun finish() {
         if (origin <= 0L) return
-        marks["主线程结束"] = SystemClock.uptimeMillis() - origin
+        marks["应用初始化完成"] = cost()
+        write()
+    }
+
+    /**
+     * 首屏可见时调用。到这里才把“进程到界面能用”这段完整记下来，
+     * 写到同一个键，用户看到的永远是最新的那一版。
+     */
+    fun firstFrame(label: String = "首屏可见") {
+        if (origin <= 0L) return
+        marks[label] = cost()
+        write()
         origin = 0L
+    }
+
+    private fun write() {
         val sb = StringBuilder()
         marks.forEach { (label, cost) ->
             if (sb.isNotEmpty()) sb.append("，")
