@@ -402,7 +402,12 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun rebuildCurrentReadAloud() {
-        val (targetPageIndex, targetStartPos) = currentReadAloudStart() ?: return
+        // 位置算不出来也要重建，不能静默返回：
+        // 以前 currentReadAloudStart() 返回空就直接 return，
+        // 表现是“切了引擎没反应”，还要自己点一次继续。
+        val start = currentReadAloudStart()
+        val targetPageIndex = start?.first ?: pageIndex
+        val targetStartPos = start?.second ?: paragraphStartPos.coerceAtLeast(0)
         val shouldPlay = !pause
         playStop()
         newReadAloud(shouldPlay, targetPageIndex, targetStartPos)
