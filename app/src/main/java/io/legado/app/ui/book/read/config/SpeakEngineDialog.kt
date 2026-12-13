@@ -191,6 +191,17 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
             }
         }
         AppConfig.ttsEngine = ttsEngine
+        // 诊断：把“存进去的东西”和“最终解出来的引擎包名”当场念出来。
+        // 读屏能直接听到，用来判断是选择器根本没带包名，还是带了解析不出来。
+        runCatching {
+            val raw = route.engineValue
+            val pkg = if (raw.trim().startsWith("{")) {
+                org.json.JSONObject(raw).optString("value").ifBlank { org.json.JSONObject(raw).optString("engineValue") }
+            } else {
+                raw
+            }
+            toastOnUi("已选：${route.speakerName.ifBlank { "未命名" }}，包名：${pkg.ifBlank { "空" }}")
+        }
         callBack?.upSpeakEngineSummary()
         notifyReadAloudEngineChanged()
         route.engineValue.toLongOrNull()
