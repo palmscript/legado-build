@@ -64,8 +64,12 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        currentGain = targetGain
-        rampSamplesRemaining = 0
+        // 以前这里把当前增益直接对齐到目标增益，等于跳过斜坡：
+        // 在暂停状态切开关会把目标值抬上去，一恢复播放，第一帧就按高增益出声，
+        // 整句都在削平，听感就是喇叭破裂。flush 之后改为重新爬一段斜坡（约 33ms）。
+        if (abs(currentGain - targetGain) > 0.01f) {
+            rampSamplesRemaining = 1_600
+        }
         toneFilter.reset()
     }
 
