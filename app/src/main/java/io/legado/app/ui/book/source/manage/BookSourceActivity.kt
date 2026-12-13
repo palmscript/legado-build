@@ -361,9 +361,17 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             .create()
         // 自己接管点击：默认行为是点完就关框，那样看不到"正在停止"
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+            val cancelButton = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+                ?: return@setOnShowListener
+            cancelButton.setOnClickListener {
                 ImportResultStore.requestCancel()
+                // 只改上面那行小字不够：读屏摸到的还是同一个"取消导入"按钮，
+                // 声音上没有任何变化，用户会以为没点上，于是反复点或者去按返回键。
+                // 按钮本身必须变样：置灰 + 改字，读屏当场就能听出"已经点过了"。
+                cancelButton.isEnabled = false
+                cancelButton.text = "正在停止"
                 detail.text = "正在停止，等这一批写完"
+                detail.announceForAccessibility("正在停止，等这一批写完")
             }
         }
         dialog.setCanceledOnTouchOutside(false)
