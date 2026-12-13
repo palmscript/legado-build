@@ -141,7 +141,10 @@ abstract class BaseReadAloudService : BaseService(),
         ReadAloudBgmPlayer(this, lifecycleScope)
     }
     private val mFocusRequest: AudioFocusRequestCompat by lazy {
-        MediaHelp.buildAudioFocusRequestCompat(this)
+        MediaHelp.buildAudioFocusRequestCompat(
+            this,
+            AppConfig.readAloudAudioChannel == "accessibility"
+        )
     }
     private val mediaSessionCompat by lazy {
         MediaSessionCompat(this, "readAloud")

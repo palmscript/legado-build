@@ -35,11 +35,21 @@ object MediaHelp {
             or PlaybackStateCompat.ACTION_SET_CAPTIONING_ENABLED)
 
     fun buildAudioFocusRequestCompat(
-        audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener
+        audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener,
+        accessibility: Boolean = false
     ): AudioFocusRequestCompat {
+        // 焦点请求的属性必须和播放器保持一致，否则等于跟系统说错了自己是什么。
+        // 以前这里写死 USAGE_MEDIA + CONTENT_TYPE_MUSIC：音乐类型，部分 ROM 会挂上
+        // 重低音/环绕那一套音效链，整体抬增益，听感就是喇叭破裂。
+        // 播放器走的是语音类型，这里也必须是语音；通道跟着用户选的走。
+        val usage = if (accessibility) {
+            AudioAttributesCompat.USAGE_ASSISTANCE_ACCESSIBILITY
+        } else {
+            AudioAttributesCompat.USAGE_MEDIA
+        }
         val mPlaybackAttributes = AudioAttributesCompat.Builder()
-            .setUsage(AudioAttributesCompat.USAGE_MEDIA)
-            .setContentType(AudioAttributesCompat.CONTENT_TYPE_MUSIC)
+            .setUsage(usage)
+            .setContentType(AudioAttributesCompat.CONTENT_TYPE_SPEECH)
             .build()
         return AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
             .setAudioAttributes(mPlaybackAttributes)
