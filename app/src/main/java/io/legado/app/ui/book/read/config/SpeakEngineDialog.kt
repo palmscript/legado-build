@@ -181,7 +181,15 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     override fun selectRoute(route: SpeechRoute) {
         ttsEngine = route.toJson()
         pickerGroupKey = null
-        ReadBook.book?.setTtsEngine(null)
+        // 单本里那份旧引擎值只清内存是不够的：它还在数据库里躺着，
+        // 退出重进这本书又会被读回来，把刚选的全局设置压住，
+        // 表现出来就是“选了半天还是原来那个引擎”。这里顺手落库清掉。
+        ReadBook.book?.let { book ->
+            if (!book.getTtsEngine().isNullOrBlank()) {
+                book.setTtsEngine(null)
+                runCatching { appDb.bookDao.update(book) }
+            }
+        }
         AppConfig.ttsEngine = ttsEngine
         callBack?.upSpeakEngineSummary()
         notifyReadAloudEngineChanged()

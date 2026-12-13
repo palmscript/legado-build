@@ -1259,14 +1259,28 @@ abstract class BaseReadAloudService : BaseService(),
      * 请求音频焦点
      * @return 音频焦点
      */
+    /**
+     * 当前是否已经持有音频焦点。
+     * 以前每念一句都申请一次：整段朗读就是几百次 request/abandon，
+     * 系统这边每次都要重开音频输出、重配混音，切点处就是那阵破裂感。
+     * 现在焦点跟整段朗读绑定，切句不动它。
+     */
+    @Volatile
+    private var focusHeld = false
+
     fun requestFocus(): Boolean {
         if (AppConfig.ignoreAudioFocus) {
+            return true
+        }
+        if (focusHeld) {
             return true
         }
         val requestFocus = MediaHelp.requestFocus(mFocusRequest)
         if (!requestFocus) {
             pauseReadAloud(false)
             toastOnUi("未获取到音频焦点")
+        } else {
+            focusHeld = true
         }
         return requestFocus
     }
@@ -1275,6 +1289,8 @@ abstract class BaseReadAloudService : BaseService(),
      * 放弃音频焦点
      */
     private fun abandonFocus() {
+        if (!focusHeld) return
+        focusHeld = false
         AudioManagerCompat.abandonAudioFocusRequest(audioManager, mFocusRequest)
     }
 
@@ -1403,6 +1419,8 @@ abstract class BaseReadAloudService : BaseService(),
 
             AudioManager.AUDIOFOCUS_LOSS -> {
                 AppLog.put("音频焦点丢失,暂停朗读")
+                // 焦点被别人永久拿走了，下次起播必须重新申请
+                focusHeld = false
                 pauseReadAloud()
             }
 

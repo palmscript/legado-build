@@ -100,9 +100,18 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     private fun resolveSystemTtsEngine(engineValue: String): String? {
         val value = engineValue.trim()
         if (value.isBlank()) return null
-        return runCatching {
-            JSONObject(value).optString("value").takeIf { it.isNotBlank() }
-        }.getOrNull() ?: value
+        // 指针是整段 JSON（列表里每个系统引擎都包成 {"title":..,"value":..}）时只取其中的值。
+        // 以前取不到就把整段 JSON 当引擎包名兜底，TextToSpeech 必然初始化失败，
+        // 失败之后悄悄退回系统默认引擎——用户看到的正是“选了别的引擎还是系统那个”。
+        if (value.startsWith("{")) {
+            return runCatching {
+                val obj = JSONObject(value)
+                obj.optString("value")
+                    .ifBlank { obj.optString("engineValue") }
+                    .takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        return value
     }
 
     @Synchronized
