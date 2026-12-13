@@ -1,6 +1,5 @@
 package io.legado.app.ui.book.read.config
 
-import io.legado.app.help.readaloud.ReadAloudToneDiagnostics
 
 import android.graphics.Color
 import android.os.Bundle
@@ -404,8 +403,7 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     valuesRes = R.array.read_aloud_tone_value,
                     selectedValue = AppConfig.readAloudTonePreset
                 ).copy(
-                    summary = "只改音色不做音量增强；系统语音需开启下面的增强。" +
-                        ReadAloudToneDiagnostics.brief()
+                    summary = "只改音色不做音量增强；系统语音需开启下面的增强。"
                 ),
                 switch(
                     key = PreferKey.sysVoiceEnhance,
