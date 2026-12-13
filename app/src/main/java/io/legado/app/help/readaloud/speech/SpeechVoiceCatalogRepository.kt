@@ -128,11 +128,13 @@ object SpeechVoiceCatalogRepository {
         return (listOf("系统默认" to "") + engines)
             .distinctBy { it.second }
             .map { (title, value) ->
-                val engineValue = GSON.toJson(SelectItem(title, value))
+                // 引擎值直接就是包名，不再包一层 {"title":..,"value":..}。
+                // 以前套一层 JSON 再解析，中间任何一环没拆对，传下去就是空，
+                // 空就是“跟随系统默认”，于是怎么选都不生效。
                 val option = SpeechVoiceOption(
                     key = "system:$value",
                     engineType = SpeechRoute.ENGINE_SYSTEM,
-                    engineValue = engineValue,
+                    engineValue = value,
                     engineName = title,
                     speakerName = title,
                     explicitSpeaker = false
@@ -142,7 +144,7 @@ object SpeechVoiceCatalogRepository {
                     title = title,
                     subtitle = if (value.isBlank()) "系统默认" else "系统 TTS",
                     engineType = SpeechRoute.ENGINE_SYSTEM,
-                    engineValue = engineValue,
+                    engineValue = value,
                     options = listOf(option)
                 )
             }
