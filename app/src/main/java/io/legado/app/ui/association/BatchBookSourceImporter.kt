@@ -173,7 +173,12 @@ object BatchBookSourceImporter {
         fun flush() {
             if (pending.isEmpty()) return
             runCatching {
-                appDb.bookSourceDao.insert(*pending.toTypedArray())
+                // 以前一批 50 条各自独立提交：每条都是一次事务、一次磁盘落盘，
+                // 一千多条下来就是一千多次 fsync，越到后面越慢，界面看着像卡死。
+                // 包进同一个事务，50 条只提交一次。
+                appDb.runInTransaction {
+                    appDb.bookSourceDao.insert(*pending.toTypedArray())
+                }
             }.onFailure { e ->
                 failed += pending.size
                 recordError("批量写入失败：${e.localizedMessage}")
@@ -209,7 +214,9 @@ object BatchBookSourceImporter {
                 else -> skipped++
             }
             if (pending.size >= BATCH_SIZE) flush()
-            if (total % BATCH_SIZE == 0) {
+            // 以前每 50 条才回一次进度，最后不足 50 的那一段完全不刷新，
+            // 停在第 1150 条这种位置看着就像死了。改成每 10 条回一次，取消也更跟手。
+            if (total % 10 == 0) {
                 if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
                 onProgress(total, source.bookSourceName.ifBlank { "未命名书源" })
             }
@@ -254,6 +261,9 @@ object BatchBookSourceImporter {
             parseError = it.localizedMessage ?: "读取失败"
         }
         flush()
+        // 全量解析结束，剩下的是收尾整理，给用户一个明确的阶段提示，
+        // 否则界面停在最后一个条数不动，看起来像卡死。
+        onProgress(total, "全部读入，正在整理书源")
         ContentProcessor.upReplaceRules()
         if (added + updated > 0) {
             runCatching { SourceHelp.adjustSortNumber() }
