@@ -113,6 +113,7 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
@@ -204,6 +205,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     @Volatile private var importFileEstimate: Int? = null
     private var lastProgressPaintAt = 0L
 
+    /** 单个文件超过这么久没有任何解析推进，就认为它卡死了 */
+    private val FILE_STALL_MS = 120_000L
+
     private fun importMultipleSourceFiles(uris: List<Uri>) {
         if (ImportResultStore.isRunning) {
             toastOnUi("上一批导入还在进行，等它结束再开新的一批")
@@ -231,7 +235,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
             }.getOrDefault(emptyMap<String, BookSourcePart>())
             try {
-                uris.forEachIndexed { index, uri ->
+                for ((index, uri) in uris.withIndex()) {
                     val fileStart = System.currentTimeMillis()
                     val name = runCatching {
                         DocumentFile.fromSingleUri(applicationContext, uri)?.name
@@ -254,15 +258,53 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             "$name，预估 ${importFileEstimate ?: "未知"} 条"
                     )
                     try {
-                        val summary = BatchBookSourceImporter.importFromUri(
-                            applicationContext, uri,
-                            onProgress = { parsed, sourceName ->
-                                importParsedInFile = parsed
-                                if (sourceName.isNotBlank()) importFileName = sourceName
-                                updateImportProgressUi()
-                            },
-                            known = knownSources
-                        )
+                        var lastTickAt = System.currentTimeMillis()
+                        val work = async(Dispatchers.IO) {
+                            BatchBookSourceImporter.importFromUri(
+                                applicationContext, uri,
+                                onProgress = { parsed, sourceName ->
+                                    lastTickAt = System.currentTimeMillis()
+                                    importParsedInFile = parsed
+                                    if (sourceName.isNotBlank()) importFileName = sourceName
+                                    updateImportProgressUi()
+                                },
+                                known = knownSources
+                            )
+                        }
+                        // 单个文件两分钟没有任何推进就放弃它，接着导下一个。
+                        // 有些文件放在网盘或分享目录里，打开流会一直等下去；
+                        // 不设上限，整批就永远停在这个文件上，界面一直卡在那一个百分比。
+                        while (!work.isCompleted) {
+                            delay(5_000)
+                            if (ImportResultStore.isCancelRequested) {
+                                work.cancel()
+                                throw ImportCancelledException()
+                            }
+                            if (System.currentTimeMillis() - lastTickAt > FILE_STALL_MS) {
+                                work.cancel()
+                                break
+                            }
+                        }
+                        var skipReason: String? = null
+                        val summary = if (work.isCompleted) {
+                            try {
+                                work.await()
+                            } catch (e: ImportCancelledException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                skipReason = "${e.javaClass.simpleName}：${e.message.orEmpty()}"
+                                null
+                            }
+                        } else {
+                            skipReason = "${FILE_STALL_MS / 1000} 秒没有任何进展"
+                            null
+                        }
+                        if (summary == null) {
+                            if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
+                            sb.appendLine("【${index + 1}】$name：$skipReason，已跳过")
+                            AppLog.put("批量导入跳过文件（$name）：$skipReason")
+                            continue
+                        }
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
