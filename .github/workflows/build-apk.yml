@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    # 只归档文档的提交不该再触发一次半小时的打包
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
 jobs:
   build:
     runs-on: ubuntu-latest
