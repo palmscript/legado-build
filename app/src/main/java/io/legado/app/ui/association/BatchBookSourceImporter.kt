@@ -6,6 +6,7 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.decompressed
@@ -67,10 +68,13 @@ object BatchBookSourceImporter {
     suspend fun importFromUri(
         context: Context,
         uri: Uri,
-        onProgress: (Int, String) -> Unit = { _, _ -> }
+        onProgress: (Int, String) -> Unit = { _, _ -> },
+        // 多个文件按顺序导入时，库里的书源快照没必要每个文件都重读一遍全表；
+        // 传进来复用，既省时间也不给堆再压一份几千条的对象
+        known: Map<String, BookSourcePart>? = null
     ): BatchImportSummary = withContext(Dispatchers.IO) {
         uri.inputStream(context).getOrThrow().use { input ->
-            importCore(JsonReader(InputStreamReader(input, Charsets.UTF_8)), onProgress)
+            importCore(JsonReader(InputStreamReader(input, Charsets.UTF_8)), onProgress, known)
         }
     }
 
@@ -143,11 +147,13 @@ object BatchBookSourceImporter {
 
     private suspend fun importCore(
         reader: JsonReader,
-        onProgress: (Int, String) -> Unit
+        onProgress: (Int, String) -> Unit,
+        known: Map<String, BookSourcePart>? = null
     ): BatchImportSummary {
         // 上一批点了取消还没清掉标记时，不要白跑一遍
         if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
-        val localMap = appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
+        val localMap = known
+            ?: appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
         val options = BookSourceImportOptions(
             keepName = AppConfig.importKeepName,
             keepGroup = AppConfig.importKeepGroup,

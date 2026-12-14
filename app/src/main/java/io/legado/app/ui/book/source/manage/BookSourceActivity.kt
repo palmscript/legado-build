@@ -225,6 +225,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             var totalAdded = 0
             var totalUpdated = 0
             var interrupted = false
+            // 一次快照给所有文件共用。以前每个文件都在 importCore 里重读一遍全表，
+            // 文件一多就是几十次全表复制，既拖时间也堆内存
+            val knownSources = runCatching {
+                appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
+            }.getOrDefault(emptyMap<String, BookSourcePart>())
             try {
                 uris.forEachIndexed { index, uri ->
                     val fileStart = System.currentTimeMillis()
@@ -243,14 +248,21 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         BatchBookSourceImporter.estimateSourceCount(applicationContext, uri)
                     }.getOrNull()
                     updateImportProgressUi(force = true)
+                    // 卡在某个文件时，日志里能看到究竟停在第几个文件、预估多少条
+                    AppLog.put(
+                        "批量导入开始第${index + 1}/${uris.size}个文件：" +
+                            "$name，预估 ${importFileEstimate ?: "未知"} 条"
+                    )
                     try {
                         val summary = BatchBookSourceImporter.importFromUri(
-                            applicationContext, uri
-                        ) { parsed, sourceName ->
-                            importParsedInFile = parsed
-                            if (sourceName.isNotBlank()) importFileName = sourceName
-                            updateImportProgressUi()
-                        }
+                            applicationContext, uri,
+                            onProgress = { parsed, sourceName ->
+                                importParsedInFile = parsed
+                                if (sourceName.isNotBlank()) importFileName = sourceName
+                                updateImportProgressUi()
+                            },
+                            known = knownSources
+                        )
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
@@ -263,8 +275,14 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         }
                     } catch (e: ImportCancelledException) {
                         throw e
-                    } catch (e: Exception) {
-                        sb.appendLine("【${index + 1}】$name：导入失败，${e.localizedMessage}")
+                    } catch (e: Throwable) {
+                        // 以前只拦 Exception。内存不足这类 Error 会一路冒出去，
+                        // 收尾代码被跳过，进度框永远等不到关闭，就停在这个百分比上不动。
+                        sb.appendLine(
+                            "【${index + 1}】$name：导入失败，" +
+                                "${e.javaClass.simpleName}：${e.message.orEmpty()}"
+                        )
+                        AppLog.put("批量导入第${index + 1}个文件异常（$name）", e)
                     }
                     AppLog.put(
                         "批量导入第${index + 1}个文件（$name）耗时" +
@@ -281,6 +299,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     "批量导入被取消：中断于第 $importFileIndex/${uris.size} 个文件，" +
                         "$importFileName，第 $importParsedInFile 条"
                 )
+            } catch (e: Throwable) {
+                // 兜底：无论出什么错都要走到下面的收尾，进度框必须能关掉并给出结果
+                sb.appendLine(
+                    "导入中断于第 $importFileIndex/${uris.size} 个文件：" +
+                        "${e.javaClass.simpleName}：${e.message.orEmpty()}"
+                )
+                AppLog.put("批量导入异常中断", e)
             } finally {
                 ImportResultStore.setRunning(false)
                 ImportResultStore.clearCancel()
