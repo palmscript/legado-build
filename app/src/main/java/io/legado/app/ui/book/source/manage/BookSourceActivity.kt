@@ -114,6 +114,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
@@ -275,7 +276,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         // 有些文件放在网盘或分享目录里，打开流会一直等下去；
                         // 不设上限，整批就永远停在这个文件上，界面一直卡在那一个百分比。
                         while (!work.isCompleted) {
-                            delay(5_000)
+                            // 完成即返回：以前固定等 5 秒才醒一次，文件一多，
+                            // 光这些空等就凭空多出好几分钟。
+                            withTimeoutOrNull(1_000) { work.join() }
+                            if (work.isCompleted) break
                             if (ImportResultStore.isCancelRequested) {
                                 work.cancel()
                                 throw ImportCancelledException()
