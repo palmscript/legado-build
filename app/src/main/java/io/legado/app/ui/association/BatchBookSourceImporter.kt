@@ -71,10 +71,15 @@ object BatchBookSourceImporter {
         onProgress: (Int, String) -> Unit = { _, _ -> },
         // 多个文件按顺序导入时，库里的书源快照没必要每个文件都重读一遍全表；
         // 传进来复用，既省时间也不给堆再压一份几千条的对象
-        known: Map<String, BookSourcePart>? = null
+        known: Map<String, BookSourcePart>? = null,
+        // 批量导入时把收尾交给整批做一次，不要每个文件都去查一遍全表、重算一遍替换规则
+        postProcess: Boolean = true
     ): BatchImportSummary = withContext(Dispatchers.IO) {
         uri.inputStream(context).getOrThrow().use { input ->
-            importCore(JsonReader(InputStreamReader(input, Charsets.UTF_8)), onProgress, known)
+            importCore(
+                JsonReader(InputStreamReader(input, Charsets.UTF_8)),
+                onProgress, known, postProcess
+            )
         }
     }
 
@@ -148,7 +153,8 @@ object BatchBookSourceImporter {
     private suspend fun importCore(
         reader: JsonReader,
         onProgress: (Int, String) -> Unit,
-        known: Map<String, BookSourcePart>? = null
+        known: Map<String, BookSourcePart>? = null,
+        postProcess: Boolean = true
     ): BatchImportSummary {
         // 上一批点了取消还没清掉标记时，不要白跑一遍
         if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
@@ -270,9 +276,11 @@ object BatchBookSourceImporter {
         // 全量解析结束，剩下的是收尾整理，给用户一个明确的阶段提示，
         // 否则界面停在最后一个条数不动，看起来像卡死。
         onProgress(total, "全部读入，正在整理书源")
-        ContentProcessor.upReplaceRules()
-        if (added + updated > 0) {
-            runCatching { SourceHelp.adjustSortNumber() }
+        if (postProcess) {
+            ContentProcessor.upReplaceRules()
+            if (added + updated > 0) {
+                runCatching { SourceHelp.adjustSortNumber() }
+            }
         }
         if (parseError != null) recordError("解析中断：$parseError")
         if (total == 0) throw IllegalStateException(parseError ?: "没有读到任何书源")

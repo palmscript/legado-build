@@ -61,6 +61,8 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.ActivityBookSourceBinding
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.model.CheckResultStore
 import io.legado.app.model.CheckSource
@@ -269,7 +271,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                     if (sourceName.isNotBlank()) importFileName = sourceName
                                     updateImportProgressUi()
                                 },
-                                known = knownSources
+                                known = knownSources,
+                                postProcess = false
                             )
                         }
                         // 单个文件两分钟没有任何推进就放弃它，接着导下一个。
@@ -334,6 +337,12 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         "批量导入第${index + 1}个文件（$name）耗时" +
                             "${System.currentTimeMillis() - fileStart}ms"
                     )
+                }
+                // 全部文件写完，统一做一次收尾：重算替换规则、整理排序。
+                // 以前每个文件都做一遍，文件多就是几十次全表扫描，纯属自己拖自己。
+                runCatching { ContentProcessor.upReplaceRules() }
+                if (totalAdded + totalUpdated > 0) {
+                    runCatching { SourceHelp.adjustSortNumber() }
                 }
             } catch (e: ImportCancelledException) {
                 interrupted = true
