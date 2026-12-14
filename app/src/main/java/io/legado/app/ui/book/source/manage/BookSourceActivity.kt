@@ -209,7 +209,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     private var lastProgressPaintAt = 0L
 
     /** 单个文件超过这么久没有任何解析推进，就认为它卡死了 */
-    private val FILE_STALL_MS = 120_000L
+    private val FILE_STALL_MS = 60_000L
 
     private fun importMultipleSourceFiles(uris: List<Uri>) {
         if (ImportResultStore.isRunning) {
@@ -250,15 +250,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     importParsedInFile = 0
                     importFileEstimate = null
                     updateImportProgressUi(force = true)
-                    // 先扫一遍原始字节拿条数分母，代价远小于解析，换来"第 424 条，3424 条"的后半截
-                    importFileEstimate = runCatching {
-                        BatchBookSourceImporter.estimateSourceCount(applicationContext, uri)
-                    }.getOrNull()
-                    updateImportProgressUi(force = true)
-                    // 卡在某个文件时，日志里能看到究竟停在第几个文件、预估多少条
+                    // 这里原来会再开一个流去扫全文件、算"共多少条"当分母。
+                    // 那是每文件第二次打开同一个文件，碰上要联网或权限要握手的来源会一直等，
+                    // 而且它在看门狗之外，整批就永远停在这一格——之前几次都卡在 38% 就是它。
                     AppLog.put(
-                        "批量导入开始第${index + 1}/${uris.size}个文件：" +
-                            "$name，预估 ${importFileEstimate ?: "未知"} 条"
+                        "批量导入开始第${index + 1}/${uris.size}个文件：$name"
                     )
                     try {
                         var lastTickAt = System.currentTimeMillis()
