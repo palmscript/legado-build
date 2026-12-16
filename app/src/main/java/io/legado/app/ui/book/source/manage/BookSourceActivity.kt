@@ -1449,7 +1449,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             if (pending > 0 && CheckResultStore.lastPendingIds.isNotEmpty()) {
                 alert(
                     "校验中断",
-                    "$pending 条未返回，是只补跑这几条，还是全部重跑？"
+                    "$pending 条未返回，是只补跑这几条，还是全部重跑？\n未返回的明细已记进 check_source_pending.txt"
                 ) {
                     positiveButton("确定") {
                         val ids = CheckResultStore.lastPendingIds

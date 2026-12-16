@@ -14,10 +14,10 @@ object CheckSource {
     var keyword = "我的"
 
     //校验设置
-    // 单条校验上限。以前是 180 秒，四千多条里只要有几条连到无响应的地址，
-    // 最后这一点就看起来永远停在 99%。太短又会让本来能通的源判死，30 秒是折中：
-    // 正常响应一两秒就回来，连不上的没必要陪着等三分钟。
-    var timeout = (CacheManager.getLong("checkSourceTimeout") ?: 30000L).coerceIn(5_000L, 30_000L)
+    // 单条校验里「每一个检查项」的时限。
+    // 上限原来钳在 30 秒，界面上能填 180 却存不住，重启一次就被打回 30 秒，
+    // 现在放开到 300 秒，填多少就存多少；下限仍是 5 秒。
+    var timeout = (CacheManager.getLong("checkSourceTimeout") ?: 30000L).coerceIn(5_000L, 300_000L)
     var threadCount = CacheManager.getInt("checkSourceThreadCount") ?: 8
     var quickMode = CacheManager.get("checkSourceQuickMode")?.toBoolean() ?: false
     var wSourceComment = CacheManager.get("wSourceComment")?.toBoolean() ?: true

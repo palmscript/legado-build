@@ -54,14 +54,19 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.util.concurrent.Executors
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 校验书源
  */
 class CheckSourceService : BaseService() {
-    /** 整条书源的总预算 = 单项时限 × 这个系数（覆盖域名、搜索、发现、详情、目录、正文，留两轮余量） */
-    private val TOTAL_BUDGET_FACTOR = 12L
-    private var threadCount = checkThreadCount()
+    private val threadCount = checkThreadCount()
+    /** 停滞判定轮数（每轮 30 秒），随单项时限放大 */
+    private val stallRoundsLimit: Int
+        get() = maxOf(8, ((CheckSource.timeout * 4) / 30_000L).toInt())
     private var searchCoroutine =
         Executors.newFixedThreadPool(threadCount).asCoroutineDispatcher()
     private var notificationMsg = appCtx.getString(R.string.service_starting)
@@ -184,14 +189,15 @@ class CheckSourceService : BaseService() {
                 if (finishCount >= total) break
                 if (finishCount == lastFinish) {
                     staleRounds++
-                    // 单项时限放宽到 30 秒之后，一条慢源跑完六项可能三四分钟没有推进，
-                    // 阈值同步放大，否则会把正在好好干活的书源误判成卡死
-                    if (staleRounds >= 8) {
+                    // 一轮 30 秒，阈值跟着单项时限放大：默认 30 秒时约 4 分钟，
+                    // 调到 180 秒时约 12 分钟，避免慢源正跑着被判死
+                    if (staleRounds >= stallRoundsLimit) {
                         // 先算清楚哪些还没回来，再 endSession——它会删进度文件
                         val pendingIds = CheckResultStore.sessionPendingIds(sessionIds)
                         CheckResultStore.lastPendingIds = pendingIds
                         stalledPending = pendingIds.size
                         AppLog.put("书源校验停滞在 $finishCount/$total，按已完成结果收尾，${pendingIds.size} 条未返回")
+                        dumpPending(pendingIds)
                         CheckResultStore.flush()
                         CheckResultStore.notifyFinished(pendingIds.size)
                         CheckResultStore.endSession()
@@ -207,13 +213,36 @@ class CheckSourceService : BaseService() {
         }
     }
 
+    /**
+     * 把没等到结果的书源写成一份清单，带名称、地址和它们最后停在哪一步。
+     * 文件落在应用私有目录的 check_source_pending.txt。
+     */
+    private fun dumpPending(pendingIds: List<String>) = kotlin.runCatching {
+        val dir = getExternalFilesDir(null) ?: filesDir
+        val f = File(dir, "check_source_pending.txt")
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+        val text = buildString {
+            appendLine("导出时间：${fmt.format(Date())}")
+            appendLine("本次共 ${sessionIds.size} 条，未返回 ${pendingIds.size} 条")
+            appendLine("单项时限 ${CheckSource.timeout / 1000} 秒，线程 ${threadCount}")
+            pendingIds.forEach { url ->
+                val src = appDb.bookSourceDao.getBookSource(url)
+                appendLine("———")
+                appendLine("名称：${src?.bookSourceName ?: "（取不到）"}")
+                appendLine("地址：$url")
+                appendLine("最后一步：${Debug.debugMessageMap[url] ?: "无记录"}")
+            }
+        }
+        f.writeText(text)
+        AppLog.put("未返回清单已写入 ${f.absolutePath}")
+    }
+
     private suspend fun checkSource(source: BookSource) {
         val startTime = System.currentTimeMillis()
         var failReason = ""
         kotlin.runCatching {
-            // 整条总预算：给「每个检查项各一份时限」留出余量，单项超时在 doCheckSource 内部各自触发。
-            // 过去这里是一整条 30 秒，慢站点跑完搜索就所剩无几，尾部几条必然判超时、重跑也救不回来。
-            withTimeout(CheckSource.timeout * TOTAL_BUDGET_FACTOR) {
+            // 整条总预算：单项时限 × 5，最多 20 分钟。单项时限由用户设定，这里跟着放大
+            withTimeout(minOf(CheckSource.timeout * 5, 20 * 60_000L)) {
                 doCheckSource(source)
             }
         }.onSuccess {
