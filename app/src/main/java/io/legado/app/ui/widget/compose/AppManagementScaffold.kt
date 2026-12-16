@@ -290,11 +290,12 @@ private fun AppManagementSelectionBottomBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val allSelected = totalCount > 0 && selectedCount >= totalCount
-            // 数字连着念会被读屏拆成一位一位，这里直接给一句完整的话当播报内容
+            // 数字连着念会被读屏拆成一位一位，这里直接给一句完整的话当播报内容；
+            // 不加“点一下…”这种操作提示，读屏自己会念“双击以激活”，重复一遍反而啰嗦
             val spokenText = if (allSelected) {
-                "已选 $selectedCount 条，共 $totalCount 条，点一下取消全选"
+                "取消选中，$selectedCount 条，共 $totalCount 条"
             } else {
-                "已选 $selectedCount 条，共 $totalCount 条，点一下全选"
+                "全选，已选 $selectedCount 条，共 $totalCount 条"
             }
             Text(
                 text = if (allSelected) {
