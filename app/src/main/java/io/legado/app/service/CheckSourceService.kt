@@ -59,6 +59,8 @@ import java.util.concurrent.Executors
  * 校验书源
  */
 class CheckSourceService : BaseService() {
+    /** 整条书源的总预算 = 单项时限 × 这个系数（覆盖域名、搜索、发现、详情、目录、正文，留两轮余量） */
+    private val TOTAL_BUDGET_FACTOR = 12L
     private var threadCount = checkThreadCount()
     private var searchCoroutine =
         Executors.newFixedThreadPool(threadCount).asCoroutineDispatcher()
@@ -178,11 +180,13 @@ class CheckSourceService : BaseService() {
             var lastFinish = -1
             var staleRounds = 0
             while (isActive) {
-                delay(15_000L)
+                delay(30_000L)
                 if (finishCount >= total) break
                 if (finishCount == lastFinish) {
                     staleRounds++
-                    if (staleRounds >= 4) {
+                    // 单项时限放宽到 30 秒之后，一条慢源跑完六项可能三四分钟没有推进，
+                    // 阈值同步放大，否则会把正在好好干活的书源误判成卡死
+                    if (staleRounds >= 8) {
                         // 先算清楚哪些还没回来，再 endSession——它会删进度文件
                         val pendingIds = CheckResultStore.sessionPendingIds(sessionIds)
                         CheckResultStore.lastPendingIds = pendingIds
@@ -207,7 +211,9 @@ class CheckSourceService : BaseService() {
         val startTime = System.currentTimeMillis()
         var failReason = ""
         kotlin.runCatching {
-            withTimeout(CheckSource.timeout) {
+            // 整条总预算：给「每个检查项各一份时限」留出余量，单项超时在 doCheckSource 内部各自触发。
+            // 过去这里是一整条 30 秒，慢站点跑完搜索就所剩无几，尾部几条必然判超时、重跑也救不回来。
+            withTimeout(CheckSource.timeout * TOTAL_BUDGET_FACTOR) {
                 doCheckSource(source)
             }
         }.onSuccess {
@@ -287,8 +293,9 @@ class CheckSourceService : BaseService() {
         if (CheckSource.quickMode) {
             checkSourceBranchesFast(source)
         } else {
-            checkSearchBranch(source)
-            checkDiscoveryBranch(source)
+            // 一步一步来，每一步各自计时，慢站点不会把整条的时间吃光
+            withTimeout(CheckSource.timeout) { checkSearchBranch(source) }
+            withTimeout(CheckSource.timeout) { checkDiscoveryBranch(source) }
         }
         val finalCheckMessage = source.getInvalidGroupNames()
         if (finalCheckMessage.isNotBlank()) {
@@ -298,8 +305,8 @@ class CheckSourceService : BaseService() {
 
     private suspend fun checkSourceBranchesFast(source: BookSource) = supervisorScope {
         listOf(
-            async { kotlin.runCatching { checkSearchBranch(source) } },
-            async { kotlin.runCatching { checkDiscoveryBranch(source) } }
+            async { kotlin.runCatching { withTimeout(CheckSource.timeout) { checkSearchBranch(source) } } },
+            async { kotlin.runCatching { withTimeout(CheckSource.timeout) { checkDiscoveryBranch(source) } } }
         ).awaitAll().firstOrNull { it.isFailure }?.exceptionOrNull()?.let {
             throw it
         }
@@ -363,13 +370,17 @@ class CheckSourceService : BaseService() {
             }
             //校验详情
             if (book.tocUrl.isBlank()) {
-                WebBook.getBookInfoAwait(source, book)
+                withTimeout(CheckSource.timeout) {
+                    WebBook.getBookInfoAwait(source, book)
+                }
             }
             if (!CheckSource.shouldCheckCategory() || source.bookSourceType == BookSourceType.file) {
                 return
             }
             //校验目录
-            val toc = WebBook.getChapterListAwait(source, book).getOrThrow().asSequence()
+            val toc = withTimeout(CheckSource.timeout) {
+                WebBook.getChapterListAwait(source, book).getOrThrow()
+            }.asSequence()
                 .filter { !(it.isVolume && it.url.startsWith(it.title)) }
                 .take(2)
                 .toList()
@@ -378,13 +389,15 @@ class CheckSourceService : BaseService() {
                 return
             }
             //校验正文
-            WebBook.getContentAwait(
-                bookSource = source,
-                book = book,
-                bookChapter = toc.first(),
-                nextChapterUrl = nextChapterUrl,
-                needSave = false
-            )
+            withTimeout(CheckSource.timeout) {
+                WebBook.getContentAwait(
+                    bookSource = source,
+                    book = book,
+                    bookChapter = toc.first(),
+                    nextChapterUrl = nextChapterUrl,
+                    needSave = false
+                )
+            }
         }.onFailure {
             val bookType = if (isSearchBook) "搜索" else "发现"
             when (it) {

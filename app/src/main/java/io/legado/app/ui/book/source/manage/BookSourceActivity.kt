@@ -153,6 +153,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     private val hostMap = hashMapOf<String, String>()
     private val finalMessageRegex = Regex("成功|失败")
     private val sourcesState = mutableStateListOf<BookSourcePart>()
+    // 最近一次校验的书源，供中断弹窗里「全部重跑」用
+    private var lastCheckSources: List<BookSourcePart> = emptyList()
     private val selectedUrls = mutableStateOf<Set<String>>(emptySet())
     private val isSelectMode = mutableStateOf(false)
     private val searchQueryState = mutableStateOf("")
@@ -1316,6 +1318,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 }
                 // useAll=true 时直接校验当前列表的全部书源，不要求先做多选。
                 val selectItems = if (useAll) sourcesState else getSelectedSources()
+                if (selectItems.isNotEmpty()) {
+                    lastCheckSources = selectItems.toList()
+                }
                 CheckSource.start(this@BookSourceActivity, selectItems)
                 val currentItems = sourcesState
                 val firstItem = currentItems.indexOf(selectItems.firstOrNull())
@@ -1337,6 +1342,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
      */
     private fun checkSingleSource(bookSource: BookSourcePart) {
         keepScreenOn(true)
+        lastCheckSources = listOf(bookSource)
         CheckSource.start(this@BookSourceActivity, listOf(bookSource))
         val index = sourcesState.indexOf(bookSource)
         Debug.isChecking = index >= 0
@@ -1443,7 +1449,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             if (pending > 0 && CheckResultStore.lastPendingIds.isNotEmpty()) {
                 alert(
                     "校验中断",
-                    "$pending 条未返回，是否重跑？"
+                    "$pending 条未返回，是只补跑这几条，还是全部重跑？"
                 ) {
                     positiveButton("确定") {
                         val ids = CheckResultStore.lastPendingIds
@@ -1452,6 +1458,16 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         } else {
                             CheckResultStore.lastPendingIds = emptyList()
                             CheckSource.startByIds(this@BookSourceActivity, ids)
+                        }
+                    }
+                    neutralButton("全部重跑") {
+                        CheckResultStore.lastPendingIds = emptyList()
+                        val all = lastCheckSources
+                        if (all.isEmpty()) {
+                            toastOnUi("没记住这次的校验范围，请重新发起校验")
+                        } else {
+                            keepScreenOn(true)
+                            CheckSource.start(this@BookSourceActivity, all)
                         }
                     }
                     negativeButton("取消") {

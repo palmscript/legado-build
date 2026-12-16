@@ -104,6 +104,8 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                 .firstOrNull()
                 ?.children
                 ?.forEach { itemView ->
+                    // 搜索是常驻按钮，点开就是搜书页，不要被换成溢出菜单
+                    if (itemView.id == R.id.menu_search) return@forEach
                     itemView.setOnClickListener {
                         showModernBookshelfMenu(itemView)
                     }
