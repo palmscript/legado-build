@@ -10,8 +10,7 @@ import io.legado.app.utils.splitNotBlank
 @DatabaseView(
     """select bookSourceUrl, bookSourceName, bookSourceGroup, customOrder, enabled, enabledExplore, 
     (loginUrl is not null and trim(loginUrl) <> '') hasLoginUrl, lastUpdateTime, respondTime, weight, 
-    (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType,
-    (mainJs is not null and trim(mainJs) <> '') hasJs
+    (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType
     from book_sources""",
     viewName = "book_sources_part"
 )
@@ -38,8 +37,6 @@ data class BookSourcePart(
     var weight: Int = 0,
     // 是否有发现url
     var hasExploreUrl: Boolean = false,
-    // 是否为纯 JS 源
-    var hasJs: Boolean = false,
     // 是否启用事件监听
     var eventListener: Boolean = false,
     // 书源类型

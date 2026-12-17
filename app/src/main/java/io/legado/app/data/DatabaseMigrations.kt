@@ -31,17 +31,84 @@ object DatabaseMigrations {
 
     val MIGRATION_113_114 = object : Migration(113, 114) {
         override fun migrate(db: SupportSQLiteDatabase) {
-            // 新增 JS 源主脚本列
-            db.execSQL("ALTER TABLE `book_sources` ADD COLUMN `mainJs` TEXT")
-            // 视图跟着重建，否则查询 hasJs 会报列不存在
+            // 重建 book_sources：直接用建表原句，保证列序、默认值、可空标记与 Room 期望逐字一致
+            // 只在末尾多一个 mainJs TEXT，避免 ANY 式 ALTER 与视图校验对不上
+            // 视图依赖 book_sources，重建表前必须先摘掉，之后按原句恢复
             db.execSQL("DROP VIEW IF EXISTS `book_sources_part`")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `book_sources_new` (
+                    `bookSourceUrl` TEXT NOT NULL,
+                    `bookSourceName` TEXT NOT NULL,
+                    `bookSourceGroup` TEXT,
+                    `bookSourceType` INTEGER NOT NULL,
+                    `bookUrlPattern` TEXT,
+                    `customOrder` INTEGER NOT NULL DEFAULT 0,
+                    `enabled` INTEGER NOT NULL DEFAULT 1,
+                    `enabledExplore` INTEGER NOT NULL DEFAULT 1,
+                    `jsLib` TEXT,
+                    `enabledCookieJar` INTEGER DEFAULT 0,
+                    `concurrentRate` TEXT,
+                    `header` TEXT,
+                    `loginUrl` TEXT,
+                    `loginUi` TEXT,
+                    `loginCheckJs` TEXT,
+                    `mainJs` TEXT,
+                    `coverDecodeJs` TEXT,
+                    `bookSourceComment` TEXT,
+                    `variableComment` TEXT,
+                    `lastUpdateTime` INTEGER NOT NULL,
+                    `respondTime` INTEGER NOT NULL,
+                    `weight` INTEGER NOT NULL,
+                    `exploreUrl` TEXT,
+                    `exploreScreen` TEXT,
+                    `ruleExplore` TEXT,
+                    `searchUrl` TEXT,
+                    `ruleSearch` TEXT,
+                    `ruleBookInfo` TEXT,
+                    `ruleToc` TEXT,
+                    `ruleContent` TEXT,
+                    `ruleReview` TEXT,
+                    `eventListener` INTEGER NOT NULL DEFAULT 0,
+                    `customButton` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`bookSourceUrl`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO `book_sources_new` (
+                    `bookSourceUrl`, `bookSourceName`, `bookSourceGroup`, `bookSourceType`,
+                    `bookUrlPattern`, `customOrder`, `enabled`, `enabledExplore`, `jsLib`,
+                    `enabledCookieJar`, `concurrentRate`, `header`, `loginUrl`, `loginUi`,
+                    `loginCheckJs`, `coverDecodeJs`, `bookSourceComment`, `variableComment`,
+                    `lastUpdateTime`, `respondTime`, `weight`, `exploreUrl`, `exploreScreen`,
+                    `ruleExplore`, `searchUrl`, `ruleSearch`, `ruleBookInfo`, `ruleToc`,
+                    `ruleContent`, `ruleReview`, `eventListener`, `customButton`
+                )
+                SELECT
+                    `bookSourceUrl`, `bookSourceName`, `bookSourceGroup`, `bookSourceType`,
+                    `bookUrlPattern`, `customOrder`, `enabled`, `enabledExplore`, `jsLib`,
+                    `enabledCookieJar`, `concurrentRate`, `header`, `loginUrl`, `loginUi`,
+                    `loginCheckJs`, `coverDecodeJs`, `bookSourceComment`, `variableComment`,
+                    `lastUpdateTime`, `respondTime`, `weight`, `exploreUrl`, `exploreScreen`,
+                    `ruleExplore`, `searchUrl`, `ruleSearch`, `ruleBookInfo`, `ruleToc`,
+                    `ruleContent`, `ruleReview`, `eventListener`, `customButton`
+                FROM `book_sources`
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE `book_sources`")
+            db.execSQL("ALTER TABLE `book_sources_new` RENAME TO `book_sources`")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_book_sources_bookSourceUrl` " +
+                    "ON `book_sources` (`bookSourceUrl`)"
+            )
             db.execSQL(
                 """
                 CREATE VIEW IF NOT EXISTS `book_sources_part` AS select bookSourceUrl, bookSourceName,
                 bookSourceGroup, customOrder, enabled, enabledExplore,
                 (loginUrl is not null and trim(loginUrl) <> '') hasLoginUrl, lastUpdateTime, respondTime, weight,
-                (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType,
-                (mainJs is not null and trim(mainJs) <> '') hasJs
+                (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType
                 from book_sources
                 """.trimIndent()
             )
