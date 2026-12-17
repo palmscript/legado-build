@@ -345,7 +345,8 @@ class CheckSourceService : BaseService() {
         //校验搜索书籍
         if (CheckSource.checkSearch) {
             val searchWord = source.getCheckKeyword(CheckSource.keyword)
-            if (!source.searchUrl.isNullOrBlank()) {
+            // JS 源没有 searchUrl，整条搜索由 mainJs 执行
+            if (source.isJsSource() || !source.searchUrl.isNullOrBlank()) {
                 source.removeGroupSafe("搜索链接规则为空")
                 val searchBooks = WebBook.searchBookAwait(
                     source,
@@ -366,6 +367,10 @@ class CheckSourceService : BaseService() {
 
     private suspend fun checkDiscoveryBranch(source: BookSource) {
         //校验发现书籍
+        if (CheckSource.checkDiscovery && source.isJsSource() && source.exploreUrl.isNullOrBlank()) {
+            // JS 源可以不配发现地址，没配就不校验发现，避免误判失效
+            return
+        }
         if (CheckSource.checkDiscovery && !source.exploreUrl.isNullOrBlank()) {
             val url = source.exploreKinds().firstOrNull {
                 !it.url.isNullOrBlank()

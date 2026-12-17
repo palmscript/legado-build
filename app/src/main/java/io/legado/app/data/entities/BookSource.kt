@@ -66,6 +66,8 @@ data class BookSource(
     override var loginUi: String? = null,
     // 登录检测js
     var loginCheckJs: String? = null,
+    // JS 源主脚本：非空即纯 JS 单文件源，搜索/发现/详情/目录/正文全部由它执行
+    var mainJs: String? = null,
     // 封面解密js
     var coverDecodeJs: String? = null,
     // 注释
@@ -117,6 +119,9 @@ data class BookSource(
     override fun equals(other: Any?): Boolean {
         return if (other is BookSource) other.bookSourceUrl == bookSourceUrl else false
     }
+
+    /** 纯 JS 单文件源判定：mainJs 非空即由脚本接管全部取数流程 */
+    fun isJsSource(): Boolean = !mainJs.isNullOrBlank()
 
     fun getSearchRule(): SearchRule {
         ruleSearch?.let { return it }
@@ -251,6 +256,7 @@ data class BookSource(
                 && equal(loginUrl, source.loginUrl)
                 && equal(loginUi, source.loginUi)
                 && equal(loginCheckJs, source.loginCheckJs)
+                && equal(mainJs, source.mainJs)
                 && equal(coverDecodeJs, source.coverDecodeJs)
                 && equal(exploreUrl, source.exploreUrl)
                 && equal(searchUrl, source.searchUrl)

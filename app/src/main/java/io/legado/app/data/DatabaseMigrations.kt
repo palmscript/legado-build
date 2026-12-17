@@ -25,8 +25,27 @@ object DatabaseMigrations {
             migration_99_100, migration_100_101, migration_101_102, migration_102_103,
             migration_103_104, migration_104_105, migration_105_106,
             migration_106_107, migration_107_108, migration_108_109, migration_109_110,
-            migration_110_111, migration_111_112, MIGRATION_112_113,
+            migration_110_111, migration_111_112, MIGRATION_112_113, MIGRATION_113_114,
         )
+    }
+
+    val MIGRATION_113_114 = object : Migration(113, 114) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // 新增 JS 源主脚本列
+            db.execSQL("ALTER TABLE `book_sources` ADD COLUMN `mainJs` TEXT")
+            // 视图跟着重建，否则查询 hasJs 会报列不存在
+            db.execSQL("DROP VIEW IF EXISTS `book_sources_part`")
+            db.execSQL(
+                """
+                CREATE VIEW IF NOT EXISTS `book_sources_part` AS select bookSourceUrl, bookSourceName,
+                bookSourceGroup, customOrder, enabled, enabledExplore,
+                (loginUrl is not null and trim(loginUrl) <> '') hasLoginUrl, lastUpdateTime, respondTime, weight,
+                (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType,
+                (mainJs is not null and trim(mainJs) <> '') hasJs
+                from book_sources
+                """.trimIndent()
+            )
+        }
     }
 
     val MIGRATION_112_113 = object : Migration(112, 113) {
