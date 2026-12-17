@@ -54,6 +54,25 @@ data class BatchImportSummary(
 class ImportCancelledException : Exception("批量导入被用户取消")
 
 /**
+ * 当前正在读的流句柄。
+ *
+ * 用来在两件事上兜底：
+ * 1. 卡死时能从外面直接关流：阻塞在 read 里的线程会立刻抛异常退出，
+ *    否则协程取消对它无效，这个线程连同流句柄一起挂着；
+ * 2. 句柄不会漏。内容提供器对并发句柄数是有上限的，前面漏几个，
+ *    后面的文件就会打开一直不回，看起来像"文件突然都打不开了"。
+ */
+class ImportStreamHolder {
+    @Volatile
+    var stream: java.io.Closeable? = null
+
+    fun closeQuietly() {
+        runCatching { stream?.close() }
+        stream = null
+    }
+}
+
+/**
  * 流式批量导入：逐条解析、分批入库，避免一次性把全部书源读进内存导致 OOM。
  * 文件、网络响应、纯文本三种来源共用同一套解析与入库逻辑。
  */
@@ -66,7 +85,7 @@ object BatchBookSourceImporter {
     private const val MAX_ERROR_LINES = 500
 
     /** 打开文件（拿到底层流）的时限，超时就当这个文件读不了 */
-    private const val OPEN_TIMEOUT_MS = 20_000L
+    private const val OPEN_TIMEOUT_MS = 10_000L
 
     /**
      * 从本地文件 URI 导入
@@ -79,7 +98,8 @@ object BatchBookSourceImporter {
         // 传进来复用，既省时间也不给堆再压一份几千条的对象
         known: Map<String, BookSourcePart>? = null,
         // 批量导入时把收尾交给整批做一次，不要每个文件都去查一遍全表、重算一遍替换规则
-        postProcess: Boolean = true
+        postProcess: Boolean = true,
+        holder: ImportStreamHolder? = null
     ): BatchImportSummary = withContext(Dispatchers.IO) {
         // 打开文件这一步会进内容提供器，网盘、分享目录这类来源可能一直不回。
         // 以前没有时限，看门狗也管不到它，整批就停在那一个百分比上。
@@ -96,11 +116,16 @@ object BatchBookSourceImporter {
                 }
             }
         } ?: throw IOException("打开文件超时（${OPEN_TIMEOUT_MS / 1000} 秒）")
-        input.use {
-            importCore(
-                JsonReader(InputStreamReader(it, Charsets.UTF_8)),
-                onProgress, known, postProcess
-            )
+        holder?.stream = input
+        try {
+            input.use {
+                importCore(
+                    JsonReader(InputStreamReader(it, Charsets.UTF_8)),
+                    onProgress, known, postProcess
+                )
+            }
+        } finally {
+            holder?.stream = null
         }
     }
 

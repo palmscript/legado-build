@@ -125,6 +125,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import io.legado.app.ui.association.BatchBookSourceImporter
+import io.legado.app.ui.association.ImportStreamHolder
 import io.legado.app.ui.association.ImportCancelledException
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
@@ -243,6 +244,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             var totalParsed = 0
             var totalAdded = 0
             var totalUpdated = 0
+            var skippedFiles = 0
+            var consecutiveSkips = 0
+            val skipReasonCount = linkedMapOf<String, Int>()
             var interrupted = false
             // 一次快照给所有文件共用。以前每个文件都在 importCore 里重读一遍全表，
             // 文件一多就是几十次全表复制，既拖时间也堆内存
@@ -268,6 +272,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     )
                     try {
                         val lastTick = AtomicLong(System.currentTimeMillis())
+                        val holder = ImportStreamHolder()
                         val work = async(Dispatchers.IO) {
                             // 这里不再去问内容提供器要文件名。散装书源是几百个小文件，
                             // 每多一次跨进程往返就多等一次，网盘来源还会直接挂住；
@@ -283,7 +288,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                     updateImportProgressUi()
                                 },
                                 known = knownSources,
-                                postProcess = false
+                                postProcess = false,
+                                holder = holder
                             )
                         }
                         // 单个文件两分钟没有任何推进就放弃它，接着导下一个。
@@ -295,10 +301,14 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             withTimeoutOrNull(1_000) { work.join() }
                             if (work.isCompleted) break
                             if (ImportResultStore.isCancelRequested) {
+                                holder.closeQuietly()
                                 cancelAndJoin(work)
                                 throw ImportCancelledException()
                             }
                             if (System.currentTimeMillis() - lastTick.get() > FILE_STALL_MS) {
+                                // 先关流：阻塞在 read 里的线程会立刻抛异常返回，
+                                // 光 cancel 是叫不醒它的，句柄和线程会一起挂着，越积越多
+                                holder.closeQuietly()
                                 cancelAndJoin(work)
                                 break
                             }
@@ -319,6 +329,15 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         }
                         if (summary == null) {
                             if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
+                            skippedFiles++
+                            consecutiveSkips++
+                            val reasonKey = when {
+                                skipReason.orEmpty().contains("超时") -> "打开文件超时"
+                                skipReason.orEmpty().contains("没有任何进展") -> "长时间没有进展"
+                                skipReason.orEmpty().contains("没有读到任何书源") -> "不是书源文件"
+                                else -> skipReason.orEmpty().substringBefore("：").ifBlank { "其他" }
+                            }
+                            skipReasonCount[reasonKey] = (skipReasonCount[reasonKey] ?: 0) + 1
                             sb.appendLine("【${index + 1}】$importFileName：$skipReason，已跳过")
                             AppLog.put("批量导入跳过文件（$importFileName）：$skipReason")
                             // 跳过要当场出声：以前只有整批结束后的结果框里才有这一行，
@@ -329,6 +348,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             }
                             continue
                         }
+                        consecutiveSkips = 0
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
@@ -353,6 +373,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                 "${e.javaClass.simpleName}：${e.message.orEmpty()}"
                         )
                         AppLog.put("批量导入第${index + 1}个文件异常（$importFileName）", e)
+                    }
+                    // 连着十几个文件都打不开，多半是这批来源本身不让读，
+                    // 再往下磨只是拿时间换同样的结果，停下来把原因说清楚
+                    if (consecutiveSkips >= 15) {
+                        sb.appendLine("连续 $consecutiveSkips 个文件都跳过，已停止本批。")
+                        AppLog.put("批量导入连续 $consecutiveSkips 个文件跳过，提前停止")
+                        break
                     }
                     AppLog.put(
                         "批量导入第${index + 1}个文件（$importFileName）耗时" +
@@ -394,10 +421,16 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         "已导入 $totalAdded 条，已解析 $totalParsed 条\n\n"
                 )
             } else {
+                val skipSummary = if (skippedFiles > 0) {
+                    "\n文件跳过 $skippedFiles 个：" +
+                        skipReasonCount.entries.joinToString("，") { "${it.key} ${it.value}" }
+                } else {
+                    ""
+                }
                 sb.insert(
                     0,
                     "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，" +
-                        "更新 $totalUpdated\n\n"
+                        "更新 $totalUpdated" + skipSummary + "\n\n"
                 )
             }
             ImportResultStore.saveResult(sb.toString())
