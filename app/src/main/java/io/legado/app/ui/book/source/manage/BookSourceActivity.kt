@@ -332,9 +332,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
+                        // 带上单文件耗时：用户听着就知道到底慢在哪个文件上，
+                        // 也方便把最慢那几个名字发出来，按名字单独查
+                        val cost = (System.currentTimeMillis() - fileStart) / 1000.0
                         sb.appendLine(
                             "【${index + 1}】$importFileName：解析 ${summary.total}，新增 ${summary.added}，" +
-                                "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}"
+                                "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}，" +
+                                "耗时 ${String.format("%.1f", cost)} 秒"
                         )
                         if (summary.errors.isNotEmpty()) {
                             sb.appendLine("    失败：" + summary.errors.take(5).joinToString("；"))
