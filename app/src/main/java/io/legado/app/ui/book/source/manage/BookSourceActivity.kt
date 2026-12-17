@@ -248,6 +248,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             var skippedFiles = 0
             var consecutiveSkips = 0
             val skipReasonCount = linkedMapOf<String, Int>()
+            // 跳过原因只报个数，用户还得往下翻才知道是哪个文件。
+            // 名字一起收着，表头那一句就能带出来
+            val skipReasonFiles = linkedMapOf<String, MutableList<String>>()
             var interrupted = false
             // 一次快照给所有文件共用。以前每个文件都在 importCore 里重读一遍全表，
             // 文件一多就是几十次全表复制，既拖时间也堆内存
@@ -339,6 +342,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                 else -> skipReason.orEmpty().substringBefore("：").ifBlank { "其他" }
                             }
                             skipReasonCount[reasonKey] = (skipReasonCount[reasonKey] ?: 0) + 1
+                            val names = skipReasonFiles.getOrPut(reasonKey) { mutableListOf() }
+                            if (names.size < 5) names.add(importFileName)
                             sb.appendLine("【${index + 1}】$importFileName：$skipReason，已跳过")
                             AppLog.put("批量导入跳过文件（$importFileName）：$skipReason")
                             // 跳过要当场出声：以前只有整批结束后的结果框里才有这一行，
@@ -425,7 +430,16 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             } else {
                 val skipSummary = if (skippedFiles > 0) {
                     "\n文件跳过 $skippedFiles 个：" +
-                        skipReasonCount.entries.joinToString("，") { "${it.key} ${it.value}" }
+                        skipReasonCount.entries.joinToString("，") { entry ->
+                            val names = skipReasonFiles[entry.key].orEmpty()
+                            val nameText = if (names.isEmpty()) {
+                                ""
+                            } else {
+                                val more = if (entry.value > names.size) " 等" else ""
+                                "（${names.joinToString("、")}$more）"
+                            }
+                            "${entry.key} ${entry.value}$nameText"
+                        }
                 } else {
                     ""
                 }
