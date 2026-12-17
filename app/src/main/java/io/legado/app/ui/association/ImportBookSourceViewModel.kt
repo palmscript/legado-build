@@ -12,7 +12,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.data.entities.BookSourceImportKey
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.config.AppConfig
@@ -32,7 +32,7 @@ import io.legado.app.utils.splitNotBlank
 
 
 internal data class BookSourceImportConflict(
-    val localSource: BookSourcePart?,
+    val localSource: BookSourceImportKey?,
     val selectedByDefault: Boolean,
     val isNew: Boolean,
     val isUpdate: Boolean
@@ -40,7 +40,7 @@ internal data class BookSourceImportConflict(
 
 internal fun resolveBookSourceImportConflict(
     importedSource: BookSource,
-    localCandidate: BookSourcePart?
+    localCandidate: BookSourceImportKey?
 ): BookSourceImportConflict {
     val localSource = localCandidate?.takeIf {
         it.bookSourceUrl == importedSource.bookSourceUrl
@@ -65,7 +65,7 @@ internal data class BookSourceImportOptions(
 
 internal fun prepareBookSourceForImport(
     importedSource: BookSource,
-    localCandidate: BookSourcePart?,
+    localCandidate: BookSourceImportKey?,
     options: BookSourceImportOptions
 ): BookSource {
     val source = importedSource.copy()
@@ -134,7 +134,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     }
 
     val allSources = arrayListOf<BookSource>()
-    val checkSources = arrayListOf<BookSourcePart?>()
+    val checkSources = arrayListOf<BookSourceImportKey?>()
     val selectStatus = androidx.compose.runtime.mutableStateListOf<Boolean>()
     val newSourceStatus = arrayListOf<Boolean>()
     val updateSourceStatus = arrayListOf<Boolean>()
@@ -216,7 +216,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 addGroup = isAddGroup
             )
             val selectSource = arrayListOf<BookSource>()
-            val localMap = appDb.bookSourceDao.getAllPartSync()
+            val localMap = appDb.bookSourceDao.getImportKeysSync()
                 .associateBy { it.bookSourceUrl }
             selectStatus.forEachIndexed { index, b ->
                 if (b) {
@@ -256,7 +256,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
         val token = ++nextConflictRefreshToken
         conflictRefreshTokens[index] = token
         executeLazy {
-            appDb.bookSourceDao.getBookSourcePart(source.bookSourceUrl)
+            appDb.bookSourceDao.getImportKey(source.bookSourceUrl)
         }.onSuccess { localSource ->
             if (conflictRefreshTokens[index] != token || allSources.getOrNull(index) !== source) {
                 return@onSuccess
@@ -415,7 +415,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
 
     private fun comparisonSource() {
         execute {
-            val localMap = appDb.bookSourceDao.getAllPartSync()
+            val localMap = appDb.bookSourceDao.getImportKeysSync()
                 .associateBy { it.bookSourceUrl }
             allSources.forEach { importedSource ->
                 val localSource = localMap[importedSource.bookSourceUrl]

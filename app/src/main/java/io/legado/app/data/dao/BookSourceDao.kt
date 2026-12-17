@@ -9,6 +9,7 @@ import androidx.room.Transaction
 import androidx.room.Update
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourceImportKey
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.splitNotBlank
@@ -28,6 +29,23 @@ interface BookSourceDao {
      */
     @Query("select * from book_sources_part")
     fun getAllPartSync(): List<BookSourcePart>
+
+    /**
+     * 导入判重专用的轻量索引：只取判新增/更新和"保留名称/分组/开关"要用的列。
+     * 书源表里真正占地方的是 rule、eventListener 那几段大文本，判定用不上，
+     * 十万条全读进来就是白花时间白占内存
+     */
+    @Query(
+        "select bookSourceUrl, bookSourceName, bookSourceGroup, customOrder, " +
+            "enabled, enabledExplore, lastUpdateTime from book_sources"
+    )
+    fun getImportKeysSync(): List<BookSourceImportKey>
+
+    @Query(
+        "select bookSourceUrl, bookSourceName, bookSourceGroup, customOrder, " +
+            "enabled, enabledExplore, lastUpdateTime from book_sources where bookSourceUrl = :key"
+    )
+    fun getImportKey(key: String): BookSourceImportKey?
 
     /**
      * 按 url 批量取书源，供校验等批量场景避免逐条查询

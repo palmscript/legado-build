@@ -57,6 +57,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.lib.dialogs.alert
+import io.legado.app.data.entities.BookSourceImportKey
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.ActivityBookSourceBinding
 import io.legado.app.help.DirectLinkUpload
@@ -240,6 +241,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         // 导入挂在应用级作用域：页面被关掉不会中断，结果先写盘
         (application as App).appScope.launch {
             val startedAt = System.currentTimeMillis()
+            // 导入期间把落盘同步降一档：WAL 下 NORMAL 只影响"整机断电"那一瞬，
+            // 应用崩溃、被杀、被系统回收都不会丢已提交的事务。
+            // 每文件一个事务，出问题最多影响当前这一个文件，导完立刻恢复原值。
+            val originalSync = sqliteSyncLevel()
+            // 读不到原值（-1）或者本来就是 NORMAL 时不动它，避免"改成了宽档却还原不了"
+            val syncRelaxed = originalSync > 0 && originalSync != 1
+            if (syncRelaxed) setSqliteSyncLevel(1)
             val sb = StringBuilder()
             var totalParsed = 0
             var totalAdded = 0
@@ -252,11 +260,12 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             // 名字一起收着，表头那一句就能带出来
             val skipReasonFiles = linkedMapOf<String, MutableList<String>>()
             var interrupted = false
-            // 一次快照给所有文件共用。以前每个文件都在 importCore 里重读一遍全表，
-            // 文件一多就是几十次全表复制，既拖时间也堆内存
+            // 一次快照给所有文件共用，不给每个文件重读一遍全表。
+            // 判重只需要 url 和最后更新时间这几个字段，没必要把规则、事件脚本那些大文本
+            // 十几万条全读进内存：快照更小，建索引也更快
             val knownSources = runCatching {
-                appDb.bookSourceDao.getAllPartSync().associateBy { it.bookSourceUrl }
-            }.getOrDefault(emptyMap<String, BookSourcePart>())
+                appDb.bookSourceDao.getImportKeysSync().associateBy { it.bookSourceUrl }
+            }.getOrDefault(emptyMap<String, BookSourceImportKey>())
             try {
                 for ((index, uri) in uris.withIndex()) {
                     val fileStart = System.currentTimeMillis()
@@ -293,7 +302,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                 },
                                 known = knownSources,
                                 postProcess = false,
-                                holder = holder
+                                holder = holder,
+                                singleTransaction = true
                             )
                         }
                         // 单个文件两分钟没有任何推进就放弃它，接着导下一个。
@@ -417,6 +427,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 )
                 AppLog.put("批量导入异常中断", e)
             } finally {
+                // 无论正常结束、取消还是异常，同步级别都要还原，别把这个宽档留给别的操作
+                if (syncRelaxed) setSqliteSyncLevel(originalSync)
                 ImportResultStore.setRunning(false)
                 ImportResultStore.clearCancel()
             }
@@ -533,6 +545,19 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         importProgressDialog = dialog
         importProgressBarView = bar
         importProgressDetailView = detail
+    }
+
+    /** 读当前 synchronous 级别：0 OFF / 1 NORMAL / 2 FULL / 3 EXTRA */
+    private fun sqliteSyncLevel(): Int = runCatching {
+        appDb.openHelper.writableDatabase.query("PRAGMA synchronous").use { c ->
+            if (c.moveToFirst()) c.getInt(0) else -1
+        }
+    }.getOrDefault(-1)
+
+    private fun setSqliteSyncLevel(level: Int) {
+        runCatching {
+            appDb.openHelper.writableDatabase.query("PRAGMA synchronous=$level").close()
+        }
     }
 
     private fun updateImportProgressUi(force: Boolean = false) {
