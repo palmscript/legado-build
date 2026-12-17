@@ -244,6 +244,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             var totalParsed = 0
             var totalAdded = 0
             var totalUpdated = 0
+            var totalSkippedEntries = 0
             var skippedFiles = 0
             var consecutiveSkips = 0
             val skipReasonCount = linkedMapOf<String, Int>()
@@ -352,6 +353,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
+                        totalSkippedEntries += summary.skipped
                         // 带上单文件耗时：用户听着就知道到底慢在哪个文件上，
                         // 也方便把最慢那几个名字发出来，按名字单独查
                         val cost = (System.currentTimeMillis() - fileStart) / 1000.0
@@ -430,7 +432,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 sb.insert(
                     0,
                     "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，" +
-                        "更新 $totalUpdated" + skipSummary + "\n\n"
+                        "更新 $totalUpdated，条目跳过 $totalSkippedEntries" + skipSummary + "\n\n"
                 )
             }
             ImportResultStore.saveResult(sb.toString())
