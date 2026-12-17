@@ -15,10 +15,12 @@ import io.legado.app.ui.book.source.manage.ImportResultStore
 import io.legado.app.utils.GSON
 import io.legado.app.utils.inputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ResponseBody
-import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.IOException
 import java.io.StringReader
 
 /**
@@ -62,6 +64,9 @@ object BatchBookSourceImporter {
     /** 失败明细最多记录条数，防止列表本身过大 */
     private const val MAX_ERROR_LINES = 500
 
+    /** 打开文件（拿到底层流）的时限，超时就当这个文件读不了 */
+    private const val OPEN_TIMEOUT_MS = 20_000L
+
     /**
      * 从本地文件 URI 导入
      */
@@ -75,9 +80,14 @@ object BatchBookSourceImporter {
         // 批量导入时把收尾交给整批做一次，不要每个文件都去查一遍全表、重算一遍替换规则
         postProcess: Boolean = true
     ): BatchImportSummary = withContext(Dispatchers.IO) {
-        uri.inputStream(context).getOrThrow().use { input ->
+        // 打开文件这一步会进内容提供器，网盘、分享目录这类来源可能一直不回。
+        // 以前没有时限，看门狗也管不到它，整批就停在那一个百分比上。
+        val input = withTimeoutOrNull(OPEN_TIMEOUT_MS) {
+            runInterruptible { uri.inputStream(context).getOrThrow() }
+        } ?: throw IOException("打开文件超时（${OPEN_TIMEOUT_MS / 1000} 秒）")
+        input.use {
             importCore(
-                JsonReader(InputStreamReader(input, Charsets.UTF_8)),
+                JsonReader(InputStreamReader(it, Charsets.UTF_8)),
                 onProgress, known, postProcess
             )
         }
@@ -103,51 +113,6 @@ object BatchBookSourceImporter {
         body.decompressed().byteStream().use { input ->
             importCore(JsonReader(InputStreamReader(input, Charsets.UTF_8)), onProgress)
         }
-    }
-
-    /**
-     * 预估一个文件里有多少条书源：只扫原始字节找 "bookSourceUrl"，不解析 JSON。
-     * 解析本身是 CPU 重活，这一步只是顺序读，代价远小于解析，能换来进度对话框的分母。
-     * 预估失败（网络流、格式异常）时返回 null，界面就只报已解析条数。
-     */
-    suspend fun estimateSourceCount(context: Context, uri: Uri): Int? = withContext(Dispatchers.IO) {
-        runCatching {
-            val key = "\"bookSourceUrl\"".toByteArray(Charsets.UTF_8)
-            var count = 0
-            uri.inputStream(context).getOrThrow().use { input ->
-                val buf = ByteArray(1 shl 16)
-                var carry = ByteArray(0)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    val chunk = ByteArray(carry.size + read)
-                    System.arraycopy(carry, 0, chunk, 0, carry.size)
-                    System.arraycopy(buf, 0, chunk, carry.size, read)
-                    var i = 0
-                    val limit = chunk.size - key.size
-                    while (i <= limit) {
-                        var matched = true
-                        var j = 0
-                        while (j < key.size) {
-                            if (chunk[i + j] != key[j]) {
-                                matched = false
-                                break
-                            }
-                            j++
-                        }
-                        if (matched) {
-                            count++
-                            i += key.size
-                        } else {
-                            i++
-                        }
-                    }
-                    val keep = minOf(key.size - 1, chunk.size)
-                    carry = chunk.copyOfRange(chunk.size - keep, chunk.size)
-                }
-            }
-            count
-        }.getOrNull()?.takeIf { it > 0 }
     }
 
     private suspend fun importCore(

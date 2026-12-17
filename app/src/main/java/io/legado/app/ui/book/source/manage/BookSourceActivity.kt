@@ -128,6 +128,8 @@ import kotlinx.coroutines.withContext
 import io.legado.app.ui.association.BatchBookSourceImporter
 import io.legado.app.ui.association.ImportCancelledException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 书源管理界面
@@ -207,11 +209,24 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     @Volatile private var importFileIndex = 0
     @Volatile private var importFileName = ""
     @Volatile private var importParsedInFile = 0
-    @Volatile private var importFileEstimate: Int? = null
+    @Volatile private var importCurrentSource = ""
     private var lastProgressPaintAt = 0L
 
     /** 单个文件超过这么久没有任何解析推进，就认为它卡死了 */
     private val FILE_STALL_MS = 60_000L
+
+    /** 问内容提供器要文件名的时限，超时就先用 URI 尾巴当名字继续干 */
+    private val NAME_QUERY_MS = 5_000L
+
+    /**
+     * 取消一个还没结束的导入子任务。
+     * 光 cancel 对憋在内容提供器里的阻塞读没用，线程照样挂着；
+     * 这里等三秒，等不到就走，进度框不能陪着它一起耗。
+     */
+    private suspend fun cancelAndJoin(job: Job) {
+        job.cancel()
+        withTimeoutOrNull(3_000) { job.join() }
+    }
 
     private fun importMultipleSourceFiles(uris: List<Uri>) {
         if (ImportResultStore.isRunning) {
@@ -224,7 +239,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         importFileIndex = 0
         importFileName = ""
         importParsedInFile = 0
-        importFileEstimate = null
+        importCurrentSource = ""
         showImportProgressDialog(uris.size)
         // 导入挂在应用级作用域：页面被关掉不会中断，结果先写盘
         (application as App).appScope.launch {
@@ -242,15 +257,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             try {
                 for ((index, uri) in uris.withIndex()) {
                     val fileStart = System.currentTimeMillis()
-                    val name = runCatching {
-                        DocumentFile.fromSingleUri(applicationContext, uri)?.name
-                    }.getOrNull()
-                        ?: uri.lastPathSegment?.substringAfterLast('/')
+                    // 先用 URI 尾巴垫个名字，真名交给子任务去问内容提供器
+                    val name = uri.lastPathSegment?.substringAfterLast('/')
                         ?: "文件${index + 1}"
                     importFileIndex = index + 1
                     importFileName = name
+                    importCurrentSource = ""
                     importParsedInFile = 0
-                    importFileEstimate = null
                     updateImportProgressUi(force = true)
                     // 这里原来会再开一个流去扫全文件、算"共多少条"当分母。
                     // 那是每文件第二次打开同一个文件，碰上要联网或权限要握手的来源会一直等，
@@ -259,14 +272,29 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         "批量导入开始第${index + 1}/${uris.size}个文件：$name"
                     )
                     try {
-                        var lastTickAt = System.currentTimeMillis()
+                        val lastTick = AtomicLong(System.currentTimeMillis())
                         val work = async(Dispatchers.IO) {
+                            // 取文件名也要问内容提供器。网盘、分享目录这类来源可能几十秒才回，
+                            // 甚至一直不回。这一句以前站在看门狗外面，整批就永远停在这个百分比。
+                            runCatching {
+                                withTimeoutOrNull(NAME_QUERY_MS) {
+                                    runInterruptible {
+                                        DocumentFile.fromSingleUri(applicationContext, uri)?.name
+                                    }
+                                }
+                            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { realName ->
+                                importFileName = realName
+                                lastTick.set(System.currentTimeMillis())
+                                updateImportProgressUi(force = true)
+                            }
                             BatchBookSourceImporter.importFromUri(
                                 applicationContext, uri,
                                 onProgress = { parsed, sourceName ->
-                                    lastTickAt = System.currentTimeMillis()
+                                    lastTick.set(System.currentTimeMillis())
                                     importParsedInFile = parsed
-                                    if (sourceName.isNotBlank()) importFileName = sourceName
+                                    // 这里以前把书源名写进"文件名"里，进度框报的是某个书源的名字，
+                                    // 用户根本看不出卡在第几个文件，只看到条数不动
+                                    importCurrentSource = sourceName
                                     updateImportProgressUi()
                                 },
                                 known = knownSources,
@@ -282,11 +310,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             withTimeoutOrNull(1_000) { work.join() }
                             if (work.isCompleted) break
                             if (ImportResultStore.isCancelRequested) {
-                                work.cancel()
+                                cancelAndJoin(work)
                                 throw ImportCancelledException()
                             }
-                            if (System.currentTimeMillis() - lastTickAt > FILE_STALL_MS) {
-                                work.cancel()
+                            if (System.currentTimeMillis() - lastTick.get() > FILE_STALL_MS) {
+                                cancelAndJoin(work)
                                 break
                             }
                         }
@@ -306,15 +334,21 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         }
                         if (summary == null) {
                             if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
-                            sb.appendLine("【${index + 1}】$name：$skipReason，已跳过")
-                            AppLog.put("批量导入跳过文件（$name）：$skipReason")
+                            sb.appendLine("【${index + 1}】$importFileName：$skipReason，已跳过")
+                            AppLog.put("批量导入跳过文件（$importFileName）：$skipReason")
+                            // 跳过要当场出声：以前只有整批结束后的结果框里才有这一行，
+                            // 用户听着进度一直不动，还以为它没在干活
+                            val skipMsg = "第 ${index + 1} 个文件 $importFileName 已跳过：$skipReason"
+                            runOnUiThread {
+                                importProgressDetailView?.announceForAccessibility(skipMsg)
+                            }
                             continue
                         }
                         totalParsed += summary.total
                         totalAdded += summary.added
                         totalUpdated += summary.updated
                         sb.appendLine(
-                            "【${index + 1}】$name：解析 ${summary.total}，新增 ${summary.added}，" +
+                            "【${index + 1}】$importFileName：解析 ${summary.total}，新增 ${summary.added}，" +
                                 "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}"
                         )
                         if (summary.errors.isNotEmpty()) {
@@ -326,13 +360,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         // 以前只拦 Exception。内存不足这类 Error 会一路冒出去，
                         // 收尾代码被跳过，进度框永远等不到关闭，就停在这个百分比上不动。
                         sb.appendLine(
-                            "【${index + 1}】$name：导入失败，" +
+                            "【${index + 1}】$importFileName：导入失败，" +
                                 "${e.javaClass.simpleName}：${e.message.orEmpty()}"
                         )
-                        AppLog.put("批量导入第${index + 1}个文件异常（$name）", e)
+                        AppLog.put("批量导入第${index + 1}个文件异常（$importFileName）", e)
                     }
                     AppLog.put(
-                        "批量导入第${index + 1}个文件（$name）耗时" +
+                        "批量导入第${index + 1}个文件（$importFileName）耗时" +
                             "${System.currentTimeMillis() - fileStart}ms"
                     )
                 }
@@ -468,11 +502,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         val fileTotal = importFileTotal
         val name = importFileName.ifBlank { "未命名文件" }
         val parsed = importParsedInFile
-        val estimate = importFileEstimate
-        val detailText = if (estimate != null && estimate > 0 && fileIndex > 0 && parsed > 0) {
-            "$name，第 $parsed 条，$estimate 条"
-        } else if (parsed > 0) {
-            "$name，第 $parsed 条"
+        val current = importCurrentSource
+        val detailText = if (parsed > 0) {
+            "$name，已解析 $parsed 条" + if (current.isNotBlank()) "，当前 $current" else ""
         } else if (fileIndex > 0) {
             "第 $fileIndex 个文件：$name，准备中"
         } else {
