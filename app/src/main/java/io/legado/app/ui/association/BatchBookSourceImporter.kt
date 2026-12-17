@@ -14,6 +14,7 @@ import io.legado.app.help.source.SourceHelp
 import io.legado.app.ui.book.source.manage.ImportResultStore
 import io.legado.app.utils.GSON
 import io.legado.app.utils.inputStream
+import io.legado.app.utils.isContentScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -82,8 +83,18 @@ object BatchBookSourceImporter {
     ): BatchImportSummary = withContext(Dispatchers.IO) {
         // 打开文件这一步会进内容提供器，网盘、分享目录这类来源可能一直不回。
         // 以前没有时限，看门狗也管不到它，整批就停在那一个百分比上。
+        // 内容型 URI 直接开流：原来的 uri.inputStream 每次还要先构造一次 DocumentFile
+        // 去取文档元信息，等于每个文件多一次跨进程往返。散装书源动辄几百个小文件，
+        // 这点开销乘以文件数就是肉眼可见的慢。
         val input = withTimeoutOrNull(OPEN_TIMEOUT_MS) {
-            runInterruptible { uri.inputStream(context).getOrThrow() }
+            runInterruptible {
+                if (uri.isContentScheme()) {
+                    context.contentResolver.openInputStream(uri)
+                        ?: throw IOException("打不开文件")
+                } else {
+                    uri.inputStream(context).getOrThrow()
+                }
+            }
         } ?: throw IOException("打开文件超时（${OPEN_TIMEOUT_MS / 1000} 秒）")
         input.use {
             importCore(

@@ -117,7 +117,11 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
         modernMenuPopup = ModernActionPopup.showFromMenu(
             anchor,
             R.menu.main_bookshelf,
-            modernMenuPopup
+            modernMenuPopup,
+            prepare = {
+                // 搜索已经在顶栏常驻，菜单里不再留第二条入口
+                findItem(R.id.menu_search)?.isVisible = false
+            }
         ) {
             onCompatOptionsItemSelected(it)
             true

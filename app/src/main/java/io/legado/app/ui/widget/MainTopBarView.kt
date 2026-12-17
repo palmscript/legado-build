@@ -173,7 +173,8 @@ class MainTopBarView @JvmOverloads constructor(
     fun setMode(mode: Mode) {
         this.mode = mode
         moreButton.isVisible = mode == Mode.BOOKSHELF || mode == Mode.READ_RECORD
-        searchButton.isVisible = mode == Mode.DISCOVERY || mode == Mode.RSS
+        // 书架、发现、订阅都必须有搜索入口；书架尤其不能只把它塞进三点菜单
+        searchButton.isVisible = mode == Mode.DISCOVERY || mode == Mode.RSS || mode == Mode.BOOKSHELF
         filterButton.isVisible = mode == Mode.DISCOVERY
         starButton.isVisible = mode == Mode.RSS
         refreshButton.isVisible = mode == Mode.RSS
@@ -361,8 +362,11 @@ class MainTopBarView @JvmOverloads constructor(
         titleRow.setPadding(0, resources.getDimensionPixelSize(R.dimen.bookshelf_title_row_margin_top), 0, 0)
         updateTitleRowControlHeight(resources.getDimensionPixelSize(R.dimen.bookshelf_title_select_height))
         val config = TopBarConfig.currentConfig(context, AppConfig.isNightTheme)
-        // 顶栏搜索按钮：包自身开启，或悬浮底栏隐藏了搜索时自动顶上来，保证搜索始终可达。
-        val showSearch = config.showSearchInDefaultStyle || isFloatingSearchHidden()
+        // 顶栏搜索按钮：书架页一律显示，不看主题包开关。
+        // 以前这里跟着 config.showSearchInDefaultStyle 走，默认关着，
+        // 于是书架页的搜索只剩三点菜单里那一条，用户要翻两级才找得到。
+        val showSearch = mode == Mode.BOOKSHELF ||
+            config.showSearchInDefaultStyle || isFloatingSearchHidden()
         searchEntry.isVisible = false
         titleSelect.isVisible = true
         titleSpacer.isVisible = true

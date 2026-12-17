@@ -46,7 +46,6 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.snackbar.Snackbar
@@ -128,7 +127,6 @@ import kotlinx.coroutines.withContext
 import io.legado.app.ui.association.BatchBookSourceImporter
 import io.legado.app.ui.association.ImportCancelledException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -215,9 +213,6 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     /** 单个文件超过这么久没有任何解析推进，就认为它卡死了 */
     private val FILE_STALL_MS = 60_000L
 
-    /** 问内容提供器要文件名的时限，超时就先用 URI 尾巴当名字继续干 */
-    private val NAME_QUERY_MS = 5_000L
-
     /**
      * 取消一个还没结束的导入子任务。
      * 光 cancel 对憋在内容提供器里的阻塞读没用，线程照样挂着；
@@ -274,19 +269,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     try {
                         val lastTick = AtomicLong(System.currentTimeMillis())
                         val work = async(Dispatchers.IO) {
-                            // 取文件名也要问内容提供器。网盘、分享目录这类来源可能几十秒才回，
-                            // 甚至一直不回。这一句以前站在看门狗外面，整批就永远停在这个百分比。
-                            runCatching {
-                                withTimeoutOrNull(NAME_QUERY_MS) {
-                                    runInterruptible {
-                                        DocumentFile.fromSingleUri(applicationContext, uri)?.name
-                                    }
-                                }
-                            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { realName ->
-                                importFileName = realName
-                                lastTick.set(System.currentTimeMillis())
-                                updateImportProgressUi(force = true)
-                            }
+                            // 这里不再去问内容提供器要文件名。散装书源是几百个小文件，
+                            // 每多一次跨进程往返就多等一次，网盘来源还会直接挂住；
+                            // 文件名用 URI 尾巴就够认，代价为零。
                             BatchBookSourceImporter.importFromUri(
                                 applicationContext, uri,
                                 onProgress = { parsed, sourceName ->
