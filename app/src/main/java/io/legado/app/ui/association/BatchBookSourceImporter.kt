@@ -2,6 +2,7 @@ package io.legado.app.ui.association
 
 import android.content.Context
 import android.net.Uri
+import com.google.gson.TypeAdapter
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.legado.app.data.appDb
@@ -21,6 +22,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ResponseBody
+import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.IOException
 import java.io.StringReader
@@ -34,7 +36,11 @@ data class BatchImportSummary(
     val updated: Int,
     val skipped: Int,
     val failed: Int,
-    val errors: List<String>
+    val errors: List<String>,
+    // 文件读到一半出错（损坏、末尾被截断、读流被掐断）：好在已经读进来的部分照样入库，
+    // 只是这个文件算"部分导入"，不能算整份跳过
+    val partial: Boolean = false,
+    val parseError: String? = null
 ) {
     fun toReadableText(): String = buildString {
         appendLine("书源导入完成（逐行滑动可逐条听结果）")
@@ -67,6 +73,10 @@ class ImportStreamHolder {
     @Volatile
     var stream: java.io.Closeable? = null
 
+    /** 看门狗掐断时置位：说明不是文件内容坏了，而是读流一直不回，不必再重读一遍 */
+    @Volatile
+    var aborted = false
+
     fun closeQuietly() {
         runCatching { stream?.close() }
         stream = null
@@ -87,6 +97,9 @@ object BatchBookSourceImporter {
 
     /** 打开文件（拿到底层流）的时限，超时就当这个文件读不了 */
     private const val OPEN_TIMEOUT_MS = 10_000L
+
+    /** 进度上报的最小间隔：够外面上报一次，也不会把界面刷爆 */
+    private const val PROGRESS_INTERVAL_MS = 150L
 
     /**
      * 从本地文件 URI 导入
@@ -120,11 +133,21 @@ object BatchBookSourceImporter {
             }
         } ?: throw IOException("打开文件超时（${OPEN_TIMEOUT_MS / 1000} 秒）")
         holder?.stream = input
+        // 损坏时要用同一个 uri 再开一次流做抢救，这里把开流动作留着
+        val reopen: () -> java.io.InputStream = {
+            if (uri.isContentScheme()) {
+                context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("打不开文件")
+            } else {
+                uri.inputStream(context).getOrThrow()
+            }
+        }
         try {
             input.use {
                 importCore(
                     JsonReader(InputStreamReader(it, Charsets.UTF_8)),
-                    onProgress, known, postProcess, singleTransaction
+                    onProgress, known, postProcess, singleTransaction,
+                    reopen = reopen, holder = holder
                 )
             }
         } finally {
@@ -159,16 +182,24 @@ object BatchBookSourceImporter {
         onProgress: (Int, String) -> Unit,
         known: Map<String, BookSourceImportKey>? = null,
         postProcess: Boolean = true,
-        singleTransaction: Boolean = false
+        singleTransaction: Boolean = false,
+        reopen: (() -> java.io.InputStream)? = null,
+        holder: ImportStreamHolder? = null
     ): BatchImportSummary {
         if (!singleTransaction) {
-            return importCoreBody(reader, onProgress, known, postProcess, inTransaction = false)
+            return importCoreBody(
+                reader, onProgress, known, postProcess, inTransaction = false,
+                reopen = reopen, holder = holder
+            )
         }
         // 整文件一个事务：240 次提交替掉 2244 次，这是这一版提速的主要来源。
         // 顺带把每个文件变成原子的——出错、取消、卡死被掐断，都是整个文件回滚，
         // 不会留下"读了一半、写了一半"的残局。这一条是变保险，不是拿安全换快
         return appDb.withTransaction {
-            importCoreBody(reader, onProgress, known, postProcess, inTransaction = true)
+            importCoreBody(
+                reader, onProgress, known, postProcess, inTransaction = true,
+                reopen = reopen, holder = holder
+            )
         }
     }
 
@@ -177,7 +208,9 @@ object BatchBookSourceImporter {
         onProgress: (Int, String) -> Unit,
         known: Map<String, BookSourceImportKey>? = null,
         postProcess: Boolean = true,
-        inTransaction: Boolean = false
+        inTransaction: Boolean = false,
+        reopen: (() -> java.io.InputStream)? = null,
+        holder: ImportStreamHolder? = null
     ): BatchImportSummary {
         // 上一批点了取消还没清掉标记时，不要白跑一遍
         if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
@@ -200,6 +233,9 @@ object BatchBookSourceImporter {
         val errors = ArrayList<String>()
         val seenUrls = HashSet<String>()
         val pending = ArrayList<BookSource>(BATCH_SIZE)
+        // 最近一次上报进度的时间。以前每 10 条才上报一次，
+        // 大文件里读流一停就分不清"卡住了"还是"条数还没攒够 10 条"
+        var lastProgressAt = 0L
 
         fun recordError(msg: String) {
             if (errors.size < MAX_ERROR_LINES) errors.add(msg)
@@ -254,10 +290,12 @@ object BatchBookSourceImporter {
                 else -> skipped++
             }
             if (pending.size >= BATCH_SIZE) flush()
-            // 以前每 50 条才回一次进度，最后不足 50 的那一段完全不刷新，
-            // 停在第 1150 条这种位置看着就像死了。改成每 10 条回一次，取消也更跟手。
-            if (total % 10 == 0) {
-                if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
+            // 取消每一条都查，进度按 150 毫秒节流上报：
+            // 只要读流在动，外面那个看门狗就能立刻看到推进，不会把大文件误判成卡死
+            if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
+            val now = System.currentTimeMillis()
+            if (now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
+                lastProgressAt = now
                 onProgress(total, source.bookSourceName.ifBlank { "未命名书源" })
             }
         }
@@ -301,6 +339,24 @@ object BatchBookSourceImporter {
             parseError = it.localizedMessage ?: "读取失败"
         }
         flush()
+        if (parseError != null && reopen != null && holder?.aborted != true) {
+            // 流式解析在坏点断了。坏点之前已经进库的照旧，这里从坏点往后按对象边界重扫，
+            // 把还能读的救回来：中间坏一条只丢那一条，不再连累它后面的全部
+            val skip = total
+            val rescued = runCatching {
+                reopen().use { input ->
+                    salvage(input, skip, adapter,
+                        onSource = { handle(it) },
+                        onBad = { idx, why -> recordError("抢救重读：第${idx}条仍失败（$why）") })
+                }.first
+            }.getOrDefault(0)
+            flush()
+            parseError = if (rescued > 0) {
+                "文件不完整（${parseError}），坏点之前已入库，之后抢救回 $rescued 条"
+            } else {
+                "文件不完整（${parseError}），坏点之后没有可读条目"
+            }
+        }
         // 全量解析结束，剩下的是收尾整理，给用户一个明确的阶段提示，
         // 否则界面停在最后一个条数不动，看起来像卡死。
         onProgress(total, "全部读入，正在整理书源")
@@ -312,6 +368,102 @@ object BatchBookSourceImporter {
         }
         if (parseError != null) recordError("解析中断：$parseError")
         if (total == 0) throw IllegalStateException(parseError ?: "没有读到任何书源")
-        return BatchImportSummary(total, added, updated, skipped, failed, errors)
+        return BatchImportSummary(
+            total = total, added = added, updated = updated,
+            skipped = skipped, failed = failed, errors = errors,
+            partial = parseError != null, parseError = parseError
+        )
+    }
+
+    /**
+     * 抢救式重读。
+     *
+     * JSON 一旦在字符串中间断掉，解析器就再也没法对齐了，坏点之后的内容全部读不出来。
+     * 这里不靠解析器，自己按字符扫：跟踪字符串状态、转义和括号深度，
+     * 只在最外层对象收尾的那个 } 处切出一个完整对象，再逐条单独解析。
+     * 坏的那条丢掉，它的下一条照样能读——中间坏一条不再连累后面。
+     *
+     * @param skipCount 前面流式解析已经处理过的条数，这里直接跳过，避免重复计数
+     * @return 第一项是救回的条数，第二项是尾部是否仍不完整（文件被截断）
+     */
+    private fun salvage(
+        input: java.io.InputStream,
+        skipCount: Int,
+        adapter: TypeAdapter<BookSource>,
+        onSource: (BookSource) -> Unit,
+        onBad: (Int, String) -> Unit
+    ): Pair<Int, Boolean> {
+        var recovered = 0
+        var index = 0
+        var inString = false
+        var escape = false
+        var depth = 0
+        var started = false
+        var tailBroken = false
+        val obj = StringBuilder()
+        val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
+        val cbuf = CharArray(8192)
+
+        fun emit() {
+            index++
+            val text = obj.toString()
+            obj.setLength(0)
+            if (index <= skipCount) return
+            val parsed = runCatching {
+                adapter.read(JsonReader(StringReader(text)))
+            }.getOrNull()
+            if (parsed == null) {
+                onBad(index, "单条解析失败")
+            } else {
+                recovered++
+                onSource(parsed)
+            }
+        }
+
+        var n = reader.read(cbuf)
+        while (n > 0) {
+            for (i in 0 until n) {
+                val ch = cbuf[i]
+                if (inString) {
+                    if (started) obj.append(ch)
+                    when {
+                        escape -> escape = false
+                        ch == '\\' -> escape = true
+                        ch == '"' -> inString = false
+                    }
+                    continue
+                }
+                when (ch) {
+                    '"' -> {
+                        inString = true
+                        if (started) obj.append(ch)
+                    }
+
+                    '{', '[' -> {
+                        depth++
+                        if (depth == 2 && ch == '{') {
+                            started = true
+                            obj.append(ch)
+                        } else if (started) {
+                            obj.append(ch)
+                        }
+                    }
+
+                    '}', ']' -> {
+                        if (started) obj.append(ch)
+                        depth--
+                        if (depth == 1 && ch == '}' && started) {
+                            started = false
+                            emit()
+                        }
+                    }
+
+                    else -> if (started) obj.append(ch)
+                }
+            }
+            n = reader.read(cbuf)
+        }
+        if (inString || depth > 1 || (started && obj.isNotEmpty())) tailBroken = true
+        return recovered to tailBroken
     }
 }

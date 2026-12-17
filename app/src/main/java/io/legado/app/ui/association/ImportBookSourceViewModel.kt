@@ -128,7 +128,9 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 updated = cur.updated + summary.updated,
                 skipped = cur.skipped + summary.skipped,
                 failed = cur.failed + summary.failed,
-                errors = (cur.errors + summary.errors).take(500)
+                errors = (cur.errors + summary.errors).take(500),
+                partial = cur.partial || summary.partial,
+                parseError = cur.parseError ?: summary.parseError
             )
         }
     }

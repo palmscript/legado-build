@@ -254,6 +254,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             var totalUpdated = 0
             var totalSkippedEntries = 0
             var skippedFiles = 0
+            // 读了一半就断的文件不算"跳过"：已读进来的那部分照样入库，只是要标明不完整
+            var partialFiles = 0
+            val partialNames = mutableListOf<String>()
             var consecutiveSkips = 0
             val skipReasonCount = linkedMapOf<String, Int>()
             // 跳过原因只报个数，用户还得往下翻才知道是哪个文件。
@@ -285,6 +288,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     )
                     try {
                         val lastTick = AtomicLong(System.currentTimeMillis())
+                        var stallClosed = false
                         val holder = ImportStreamHolder()
                         val work = async(Dispatchers.IO) {
                             // 这里不再去问内容提供器要文件名。散装书源是几百个小文件，
@@ -322,8 +326,14 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             if (System.currentTimeMillis() - lastTick.get() > FILE_STALL_MS) {
                                 // 先关流：阻塞在 read 里的线程会立刻抛异常返回，
                                 // 光 cancel 是叫不醒它的，句柄和线程会一起挂着，越积越多
+                                stallClosed = true
+                                // 打个标记，导入器看到就知道是读流卡住，不用再重读一遍去做抢救
+                                holder.aborted = true
                                 holder.closeQuietly()
-                                cancelAndJoin(work)
+                                // 给它 3 秒按正常路径收尾：已经解析进来的那部分能提交就提交，
+                                // 这样卡住的文件也是"部分导入"，而不是整份白读
+                                withTimeoutOrNull(3_000) { work.join() }
+                                if (!work.isCompleted) cancelAndJoin(work)
                                 break
                             }
                         }
@@ -372,11 +382,36 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         // 带上单文件耗时：用户听着就知道到底慢在哪个文件上，
                         // 也方便把最慢那几个名字发出来，按名字单独查
                         val cost = (System.currentTimeMillis() - fileStart) / 1000.0
-                        sb.appendLine(
-                            "【${index + 1}】$importFileName：解析 ${summary.total}，新增 ${summary.added}，" +
-                                "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}，" +
-                                "耗时 ${String.format("%.1f", cost)} 秒"
-                        )
+                        val partialNote = when {
+                            // 读流卡住被掐断：手里的部分已经提交，只是这个文件不完整
+                            stallClosed -> "${FILE_STALL_MS / 1000} 秒没有推进，读流被中止，已导入 ${summary.total} 条"
+                            // 文件内容本身有损坏，坏点之后靠抢救重读补回来一部分
+                            summary.partial -> summary.parseError ?: "文件不完整，已导入 ${summary.total} 条"
+                            else -> null
+                        }
+                        if (partialNote == null) {
+                            sb.appendLine(
+                                "【${index + 1}】$importFileName：解析 ${summary.total}，新增 ${summary.added}，" +
+                                    "更新 ${summary.updated}，跳过 ${summary.skipped}，失败 ${summary.failed}，" +
+                                    "耗时 ${String.format("%.1f", cost)} 秒"
+                            )
+                        } else {
+                            partialFiles++
+                            if (partialNames.size < 5) {
+                                partialNames.add("$importFileName（${summary.total} 条）")
+                            }
+                            sb.appendLine(
+                                "【${index + 1}】$importFileName：$partialNote；" +
+                                    "新增 ${summary.added}，更新 ${summary.updated}，跳过 ${summary.skipped}，" +
+                                    "耗时 ${String.format("%.1f", cost)} 秒，部分导入"
+                            )
+                            AppLog.put("批量导入部分导入（$importFileName）：$partialNote")
+                            val partialMsg = "第 ${index + 1} 个文件 $importFileName 部分导入，" +
+                                "已导入 ${summary.total} 条"
+                            runOnUiThread {
+                                importProgressDetailView?.announceForAccessibility(partialMsg)
+                            }
+                        }
                         if (summary.errors.isNotEmpty()) {
                             sb.appendLine("    失败：" + summary.errors.take(5).joinToString("；"))
                         }
@@ -440,6 +475,11 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         "已导入 $totalAdded 条，已解析 $totalParsed 条\n\n"
                 )
             } else {
+                val partialSummary = if (partialFiles > 0) {
+                    "\n部分导入 $partialFiles 个：" + partialNames.joinToString("、")
+                } else {
+                    ""
+                }
                 val skipSummary = if (skippedFiles > 0) {
                     "\n文件跳过 $skippedFiles 个：" +
                         skipReasonCount.entries.joinToString("，") { entry ->
@@ -458,7 +498,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 sb.insert(
                     0,
                     "共 ${uris.size} 个文件，解析 $totalParsed 条，新增 $totalAdded，" +
-                        "更新 $totalUpdated，条目跳过 $totalSkippedEntries" + skipSummary + "\n\n"
+                        "更新 $totalUpdated，条目跳过 $totalSkippedEntries" +
+                        partialSummary + skipSummary + "\n\n"
                 )
             }
             ImportResultStore.saveResult(sb.toString())
