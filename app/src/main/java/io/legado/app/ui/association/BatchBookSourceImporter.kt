@@ -69,6 +69,21 @@ class ImportCancelledException : Exception("批量导入被用户取消")
  * 2. 句柄不会漏。内容提供器对并发句柄数是有上限的，前面漏几个，
  *    后面的文件就会打开一直不回，看起来像"文件突然都打不开了"。
  */
+/**
+ * 实时计数。
+ *
+ * 整文件一个事务的时候，卡死就只能整份回滚，一条都留不下。
+ * 改成增量提交之后，手上已经写进去多少必须让外面知道，
+ * 否则卡死那一刻只能笼统说"跳过"，用户根本不知道其实已经进了大半。
+ */
+class ImportLiveStats {
+    @Volatile var total = 0
+    @Volatile var added = 0
+    @Volatile var updated = 0
+    @Volatile var skipped = 0
+    @Volatile var failed = 0
+}
+
 class ImportStreamHolder {
     @Volatile
     var stream: java.io.Closeable? = null
@@ -89,8 +104,12 @@ class ImportStreamHolder {
  */
 object BatchBookSourceImporter {
 
-    /** 每批入库条数，控制单次内存峰值 */
-    private const val BATCH_SIZE = 50
+    /**
+     * 每批入库条数。
+     * 以前 50 条一提交，240 个文件就是两千多次落盘；现在每条都是"提交即落地"，
+     * 攒到 200 再一次提交，既少落盘又不至于丢太多——卡死时最多丢最后这不到 200 条
+     */
+    private const val BATCH_SIZE = 200
 
     /** 失败明细最多记录条数，防止列表本身过大 */
     private const val MAX_ERROR_LINES = 500
@@ -147,7 +166,7 @@ object BatchBookSourceImporter {
                 importCore(
                     JsonReader(InputStreamReader(it, Charsets.UTF_8)),
                     onProgress, known, postProcess, singleTransaction,
-                    reopen = reopen, holder = holder
+                    reopen = reopen, holder = holder, stats = stats
                 )
             }
         } finally {
@@ -184,12 +203,13 @@ object BatchBookSourceImporter {
         postProcess: Boolean = true,
         singleTransaction: Boolean = false,
         reopen: (() -> java.io.InputStream)? = null,
-        holder: ImportStreamHolder? = null
+        holder: ImportStreamHolder? = null,
+        stats: ImportLiveStats? = null
     ): BatchImportSummary {
         if (!singleTransaction) {
             return importCoreBody(
                 reader, onProgress, known, postProcess, inTransaction = false,
-                reopen = reopen, holder = holder
+                reopen = reopen, holder = holder, stats = stats
             )
         }
         // 整文件一个事务：240 次提交替掉 2244 次，这是这一版提速的主要来源。
@@ -198,7 +218,7 @@ object BatchBookSourceImporter {
         return appDb.withTransaction {
             importCoreBody(
                 reader, onProgress, known, postProcess, inTransaction = true,
-                reopen = reopen, holder = holder
+                reopen = reopen, holder = holder, stats = stats
             )
         }
     }
@@ -210,7 +230,8 @@ object BatchBookSourceImporter {
         postProcess: Boolean = true,
         inTransaction: Boolean = false,
         reopen: (() -> java.io.InputStream)? = null,
-        holder: ImportStreamHolder? = null
+        holder: ImportStreamHolder? = null,
+        stats: ImportLiveStats? = null
     ): BatchImportSummary {
         // 上一批点了取消还没清掉标记时，不要白跑一遍
         if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
@@ -233,6 +254,12 @@ object BatchBookSourceImporter {
         val errors = ArrayList<String>()
         val seenUrls = HashSet<String>()
         val pending = ArrayList<BookSource>(BATCH_SIZE)
+        // 还没提交的那部分先记着，写成功才累加到"已入库"，
+        // 免得卡死时报出去的比实际多（最多差一批）
+        var pendingAdded = 0
+        var pendingUpdated = 0
+        var committedAdded = 0
+        var committedUpdated = 0
         // 最近一次上报进度的时间。以前每 10 条才上报一次，
         // 大文件里读流一停就分不清"卡住了"还是"条数还没攒够 10 条"
         var lastProgressAt = 0L
@@ -243,35 +270,45 @@ object BatchBookSourceImporter {
 
         fun flush() {
             if (pending.isEmpty()) return
+            val batchSize = pending.size
             runCatching {
-                // 以前一批 50 条各自独立提交：每条都是一次事务、一次磁盘落盘，
-                // 一千多条下来就是一千多次 fsync，越到后面越慢，界面看着像卡死。
-                // 现在分两层：单个事务里先 50 条一攒、攒满一次写完，
-                // 整个文件再由外层那一个事务统一提交，一个文件只落一次盘。
                 if (inTransaction) {
                     appDb.bookSourceDao.insert(*pending.toTypedArray())
                 } else {
+                    // 每 200 条一个事务、提交即落盘：读流要是卡死被掐断，
+                    // 已经写进去的就是已经写进去了，不会因为整文件回滚一条不剩
                     appDb.runInTransaction {
                         appDb.bookSourceDao.insert(*pending.toTypedArray())
                     }
                 }
+                // 写成功才记账：外面按这个数报"其实已经导入多少条"
+                committedAdded += pendingAdded
+                committedUpdated += pendingUpdated
+                stats?.added = committedAdded
+                stats?.updated = committedUpdated
             }.onFailure { e ->
-                failed += pending.size
+                failed += batchSize
                 recordError("批量写入失败：${e.localizedMessage}")
+                stats?.failed = failed
             }
+            pendingAdded = 0
+            pendingUpdated = 0
             pending.clear()
         }
 
         fun handle(source: BookSource) {
             total++
+            stats?.total = total
             val url = source.bookSourceUrl
             if (url.isBlank()) {
                 failed++
+                stats?.failed = failed
                 recordError("第${total}条：bookSourceUrl 为空")
                 return
             }
             if (!seenUrls.add(url)) {
                 skipped++
+                stats?.skipped = skipped
                 return
             }
             val local = localMap[url]
@@ -280,14 +317,19 @@ object BatchBookSourceImporter {
                 conflict.isNew -> {
                     pending.add(prepareBookSourceForImport(source, local, options))
                     added++
+                    pendingAdded++
                 }
 
                 conflict.isUpdate -> {
                     pending.add(prepareBookSourceForImport(source, local, options))
                     updated++
+                    pendingUpdated++
                 }
 
-                else -> skipped++
+                else -> {
+                    skipped++
+                    stats?.skipped = skipped
+                }
             }
             if (pending.size >= BATCH_SIZE) flush()
             // 取消每一条都查，进度按 150 毫秒节流上报：

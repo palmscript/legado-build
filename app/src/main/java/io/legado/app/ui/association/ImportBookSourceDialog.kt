@@ -379,13 +379,19 @@ class ImportBookSourceDialog() : ComposeDialogFragment(),
                     onClick = { dismissAllowingStateLoss() },
                     cornerRadius = style.actionRadius
                 )
-                if (loadState == ImportLoadState.SUCCESS && batchSummary == null) {
+                // 确认按钮必须有：以前只有"解析成功且不是流式批量"才给，
+                // 文件坏掉、解析失败或者流式导入中途断了，就只剩一个"取消"，
+                // 读屏用户摸不到能确认的那一下，等于卡在弹窗里出不来
+                if (batchSummary == null) {
                     Spacer(modifier = Modifier.width(8.dp))
                     LegadoMiuixActionButton(
                         text = stringResource(R.string.ok),
                         palette = palette,
                         onClick = {
-                            if (!viewModel.conflictRefreshPending) {
+                            if (loadState != ImportLoadState.SUCCESS) {
+                                // 没有可导入的内容，这一下就是"知道了，关掉"
+                                dismissAllowingStateLoss()
+                            } else if (!viewModel.conflictRefreshPending) {
                                 importErrorMsg = ""
                                 val waitDialog = WaitDialog(requireContext())
                                 waitDialog.setCancelable(false)

@@ -126,6 +126,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import io.legado.app.ui.association.BatchBookSourceImporter
+import io.legado.app.ui.association.ImportLiveStats
 import io.legado.app.ui.association.ImportStreamHolder
 import io.legado.app.ui.association.ImportCancelledException
 import kotlinx.coroutines.launch
@@ -288,6 +289,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     )
                     try {
                         val lastTick = AtomicLong(System.currentTimeMillis())
+                        // 这个文件已经真正写进库里多少条，卡死的时候靠它如实报出来
+                        val stats = ImportLiveStats()
                         var stallClosed = false
                         val holder = ImportStreamHolder()
                         val work = async(Dispatchers.IO) {
@@ -307,7 +310,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                 known = knownSources,
                                 postProcess = false,
                                 holder = holder,
-                                singleTransaction = true
+                                // 不再整文件一个事务：卡死时整份回滚等于白读，
+                                // 改成每 200 条提交一次，写进去的就是写进去了
+                                singleTransaction = false,
+                                stats = stats
                             )
                         }
                         // 单个文件两分钟没有任何推进就放弃它，接着导下一个。
@@ -353,6 +359,33 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         }
                         if (summary == null) {
                             if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
+                            // 读流卡住，但前面每 200 条都已经提交过了：
+                            // 这些是真进库了，不能跟着这个文件一起被判"跳过"
+                            if (stallClosed && stats.total > 0) {
+                                val imported = stats.added + stats.updated
+                                partialFiles++
+                                if (partialNames.size < 5) {
+                                    partialNames.add("$importFileName（$imported 条）")
+                                }
+                                totalParsed += stats.total
+                                totalAdded += stats.added
+                                totalUpdated += stats.updated
+                                totalSkippedEntries += stats.skipped
+                                sb.appendLine(
+                                    "【${index + 1}】$importFileName：读流停滞（${FILE_STALL_MS / 1000} 秒没有推进），" +
+                                        "已导入 $imported 条，部分导入"
+                                )
+                                AppLog.put(
+                                    "批量导入部分导入（$importFileName）：读流停滞，已导入 $imported 条"
+                                )
+                                val partialMsg = "第 ${index + 1} 个文件 $importFileName 部分导入，" +
+                                    "已导入 $imported 条"
+                                runOnUiThread {
+                                    importProgressDetailView?.announceForAccessibility(partialMsg)
+                                }
+                                consecutiveSkips = 0
+                                continue
+                            }
                             skippedFiles++
                             consecutiveSkips++
                             val reasonKey = when {
