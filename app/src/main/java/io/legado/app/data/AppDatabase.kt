@@ -107,6 +107,24 @@ val appDb by lazy {
         .build()
 }
 
+/**
+ * 把 WAL 日志并回主库，并把日志文件截断成 0 字节。
+ *
+ * 为什么必须显式做：搜索时一边持续读（结果列表反复查询）、一边持续写
+ * （每个源的结果都落库），SQLite 的自动 checkpoint 会被读锁饿死，
+ * -wal 文件只增不减。导入也是同理，一次几百上千条写下来同样会积。
+ * 攒到几十上百 MB，下一次冷启动打开库时要在主线程把日志回放一遍，
+ * 卡过系统阈值就被直接杀进程——表现就是"上次还能用，再打开就闪退，
+ * 清空数据立刻就好"。所以每次大批量写入收尾都要收一次。
+ */
+fun AppDatabase.checkpointWal() {
+    runCatching {
+        openHelper.writableDatabase
+            .query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .use { it.moveToFirst() }
+    }
+}
+
 @Database(
     version = 114,
     exportSchema = true,

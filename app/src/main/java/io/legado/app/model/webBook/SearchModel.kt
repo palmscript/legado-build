@@ -4,6 +4,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.checkpointWal
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
@@ -30,6 +31,9 @@ import kotlinx.coroutines.withTimeout
 import splitties.init.appCtx
 import java.util.concurrent.Executors
 import kotlin.math.min
+
+/** 每个书源的搜索结果最多缓存这么多条，界面显示不受影响，只影响落库量 */
+private const val SEARCH_CACHE_PER_SOURCE = 50
 
 class SearchModel(private val scope: CoroutineScope, private val callBack: CallBack) {
     val threadCount = AppConfig.threadCount
@@ -101,11 +105,17 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
                     book.releaseHtmlData()
                 }
                 hasMore = hasMore || items.isNotEmpty()
-                appDb.searchBookDao.insert(*items.toTypedArray())
+                // 搜索结果本来是可重建的缓存，没必要每个源都把上百条全存下来。
+                // 一次搜索上千个源、每个源几十条，几万行写下去，WAL 会一路涨
+                appDb.searchBookDao.insert(
+                    *items.take(SEARCH_CACHE_PER_SOURCE).toTypedArray()
+                )
                 mergeItems(items, precision)
                 currentCoroutineContext().ensureActive()
                 callBack.onSearchSuccess(searchBooks)
             }.onCompletion {
+                // 搜索收尾把日志归档掉，不然这次的几万行写入会在下次冷启动时才回放
+                runCatching { appDb.checkpointWal() }
                 if (it == null) callBack.onSearchFinish(searchBooks.isEmpty(), hasMore)
             }.catch {
                 AppLog.put("书源搜索出错\n${it.localizedMessage}", it)

@@ -81,8 +81,15 @@ import java.net.URL
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
+import io.legado.app.data.AppDatabase
+import java.io.File
 
 class App : Application() {
+
+    private companion object {
+        /** -wal 超过这个体积就认为自动归档已经失效，启动前直接丢弃 */
+        const val OVERSIZED_WAL_BYTES = 32L * 1024 * 1024
+    }
 
     private lateinit var oldConfig: Configuration
     private val themeConfigurationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -194,10 +201,36 @@ class App : Application() {
      * 而它修的东西下一次进阅读页才会用到，晚这几百毫秒没有影响。
      */
     private fun repairReaderDataBeforeUi() {
+        rescueOversizedWal()
         runCatching {
             appDb.openHelper.writableDatabase
         }.onFailure {
             Log.e("App", "open database before reader data repair failed", it)
+        }
+    }
+
+    /**
+     * 日志文件大到会拖死启动时，先把它丢掉再开库。
+     *
+     * SQLite 的 -wal 是"已提交但还没并回主库"的部分。正常情况下开库会把它回放一次，
+     * 但如果它涨到几十上百 MB（搜索和导入一边读一边写，自动 checkpoint 被读锁饿死，
+     * 日志只增不减），这次回放就会长到被系统判为无响应、直接把进程杀掉：
+     * 上次还能用，再打开就闪退，清空数据立刻就好——症状完全对得上。
+     *
+     * 删掉 -wal 等于回滚到上一次 checkpoint，代价只是最近一小段还没归档的写入
+     * （搜索缓存那类可重建的东西），比"打不开"划算得多。
+     * 阈值取 32MB：正常收尾后这里是 0 字节，真到这个量级一定是出问题了。
+     */
+    private fun rescueOversizedWal() {
+        runCatching {
+            val dbFile = getDatabasePath(AppDatabase.DATABASE_NAME)
+            val wal = File(dbFile.absolutePath + "-wal")
+            if (!wal.exists() || wal.length() < OVERSIZED_WAL_BYTES) return@runCatching
+            val size = wal.length()
+            val shm = File(dbFile.absolutePath + "-shm")
+            runCatching { wal.delete() }
+            runCatching { shm.delete() }
+            AppLog.put("数据库日志异常膨胀（${size / 1024 / 1024}MB），已丢弃未归档部分以恢复正常启动")
         }
     }
 

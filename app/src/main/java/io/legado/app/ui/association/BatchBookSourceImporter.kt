@@ -6,6 +6,7 @@ import com.google.gson.TypeAdapter
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.legado.app.data.appDb
+import io.legado.app.data.checkpointWal
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourceImportKey
 import io.legado.app.help.book.ContentProcessor
@@ -471,6 +472,9 @@ object BatchBookSourceImporter {
             }
         }
         flushFallbackTimer.cancel()
+        // 这一批写完后把 -wal 归档并清空：导入是最大的写入源，
+        // 日志留在那里，下次冷启动打开库时要在主线程回放，卡到被系统杀
+        runCatching { appDb.checkpointWal() }
         if (parseError != null) recordError("解析中断：$parseError")
         if (total == 0) throw IllegalStateException(parseError ?: "没有读到任何书源")
         return BatchImportSummary(
