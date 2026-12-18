@@ -85,8 +85,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         setSupportToolbar(binding.titleBar.toolbar)
         requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun)
-        initSearchView()
-        applySearchBarStyle()
+        // “我的”页不再给搜索框：设置项按分组顺序往下念就够了，
+        // 多一个筛选入口只会让读屏先跨过一格空东西才到第一组设置
+        settingsSearchView.visibility = android.view.View.GONE
         installComposeContent()
         updateSettingsState()
     }

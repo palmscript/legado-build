@@ -12,6 +12,11 @@
         app:attachToActivity="false"
         app:title="@string/my" />
 
+    <!--
+        “我的”页下面是一串设置条目，直接按分组往下走就够了；
+        上面再挂一个搜索框，读屏要先跨过它才能到第一组设置，属于白跑一趟的入口。
+        代码里把它收起（include 上写 visibility 不生效，得在 Fragment 里设）
+    -->
     <include layout="@layout/view_search" />
 
     <LinearLayout
