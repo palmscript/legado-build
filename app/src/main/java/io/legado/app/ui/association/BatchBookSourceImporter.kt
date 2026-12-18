@@ -291,11 +291,6 @@ object BatchBookSourceImporter {
             if (errors.size < MAX_ERROR_LINES) errors.add(msg)
         }
 
-        /** 对外只认这个入口：批和计数都在锁里动，兜底定时器和读线程不会撞车 */
-        fun flush() {
-            synchronized(flushLock) { flushCore() }
-        }
-
         fun flushCore() {
             if (pending.isEmpty()) return
             val batchSize = pending.size
@@ -324,6 +319,11 @@ object BatchBookSourceImporter {
             pending.clear()
             lastFlushAt = System.currentTimeMillis()
             stats?.pending = 0
+        }
+
+        /** 对外只认这个入口：批和计数都在锁里动，兜底定时器和读线程不会撞车 */
+        fun flush() {
+            synchronized(flushLock) { flushCore() }
         }
 
         /** 攒批提交：条数满一批，或者手上这批已经压了超过 1.5 秒 */

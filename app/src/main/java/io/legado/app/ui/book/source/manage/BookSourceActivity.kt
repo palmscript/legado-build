@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
@@ -704,7 +705,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     if (cancelled) {
                         "导入已取消，已导入 $added 条，中断位置在结果里"
                     } else {
-                        "导入完成，共新增 $added 条。点右上角「更多」，可选「校验全部书源」或「进入多选并全选」"
+                        "导入完成，共新增 $added 条。点右上角「更多」可选「校验全部书源」，顶栏的勾图标是多选并全选"
                     }
                 )
             }
@@ -744,6 +745,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         }
     }
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        // 返回手势和返回键也走同一套：多选态先退多选
+        onBackPressedDispatcher.addCallback(this) {
+            if (!exitSelectModeIfNeeded()) finish()
+        }
         initComposeContent()
         upBookSource()
         initLiveDataGroup()
@@ -861,7 +866,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             onClick = ::onClickSelectBarMainAction
                         )
                     ),
-                    onBack = { finish() },
+                    onBack = {
+                        if (!exitSelectModeIfNeeded()) finish()
+                    },
                     onSelectAll = {
                         // 同一处按钮承担全选与取消全选，和旧版的「全选 / 取消全选」行为一致
                         if (sourcesState.isNotEmpty() && selectedUrls.value.size >= sourcesState.size) {
@@ -1130,14 +1137,6 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                             )
                         }
                     }
-                }
-            },
-            // 多选与全选的直达入口，放在菜单最前面几项，读屏不需要往下滑很远才摸得到。
-            AppManagementMenuAction("进入多选并全选") {
-                if (sourcesState.isEmpty()) {
-                    toastOnUi("当前没有书源")
-                } else {
-                    selectAll(true)
                 }
             },
             AppManagementMenuAction("取消选择") {
@@ -1680,6 +1679,20 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    /**
+     * 多选态下按返回，先退多选、留在书源管理页，而不是一路退回书架。
+     * 用户全选一万多条之后误触返回手势，情理上应该回到这个列表，还能再全选一次；
+     * 直接 finish 等于把整页丢掉，得从头进来。
+     */
+    private fun exitSelectModeIfNeeded(): Boolean {
+        if (selectedUrls.value.isEmpty() && !isSelectMode.value) return false
+        selectAll(false)
+        window.decorView.announceForAccessibility(
+            "已退出多选，回到书源管理，共 ${sourcesState.size} 条书源"
+        )
+        return true
     }
 
     private fun upCountView() {
