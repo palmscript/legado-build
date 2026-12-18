@@ -1139,14 +1139,6 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                     }
                 }
             },
-            AppManagementMenuAction("取消选择") {
-                if (selectedUrls.value.isEmpty()) {
-                    toastOnUi("当前没有选中的书源")
-                } else {
-                    selectAll(false)
-                    toastOnUi("已取消选择")
-                }
-            },
             AppManagementMenuAction(getString(R.string.import_local)) {
                 importDoc.launch {
                     mode = HandleFileContract.FILE
@@ -1689,7 +1681,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     private fun exitSelectModeIfNeeded(): Boolean {
         if (selectedUrls.value.isEmpty() && !isSelectMode.value) return false
         selectAll(false)
-        // 播报跟点“取消选择”按钮时一致，不再多报页面和条数：退多选就是取消选择
+        // 播报就一句“已取消选择”，不再多报页面和条数：退多选就是取消选择
         window.decorView.announceForAccessibility("已取消选择")
         return true
     }
