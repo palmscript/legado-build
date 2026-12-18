@@ -3,10 +3,10 @@
 基础版本：legado 3.26.120920（versionCode 10001）
 上游来源：rimvoid/legado（GPL-3.0）
 定制包名：io.legado.app.debug
-构建记录：提交 PENDING / run PENDING
+构建记录：提交 bdc0d77 / run 50306570109
 签名：沿用固定证书（SHA-256 d6441f18…），可覆盖升级，数据保留
-产物：PENDING
-SHA-256：PENDING
+产物：legado定制版_3.26.121821_修发现页闪退_1821.apk，24,283,878 字节
+SHA-256：8826f65049dc1a8451989e2f5e9d13bdfac0181575aa294dd43cc4210feb4c6e
 
 0 本版纠正 v1.1.45 的误判：那次判断的“-wal 膨胀拖死启动”不是本次闪退的原因，WAL 相关改动保留但不再是结论
 1 真实根因：发现页把当页结果整份转成 JSON 写进缓存（key 前缀 discovery_modern_result_、discovery_suite_snapshot_），下次启动读回来时，Gson 靠字段的泛型签名判断“这一列是 SearchBook”
