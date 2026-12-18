@@ -1689,9 +1689,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     private fun exitSelectModeIfNeeded(): Boolean {
         if (selectedUrls.value.isEmpty() && !isSelectMode.value) return false
         selectAll(false)
-        window.decorView.announceForAccessibility(
-            "已退出多选，回到书源管理，共 ${sourcesState.size} 条书源"
-        )
+        // 播报跟点“取消选择”按钮时一致，不再多报页面和条数：退多选就是取消选择
+        window.decorView.announceForAccessibility("已取消选择")
         return true
     }
 
