@@ -75,7 +75,10 @@ class CheckSourceService : BaseService() {
     /** 停滞看门狗：剩下几条卡在不可中断的请求里时，按已完成的结果收尾 */
     private var stallWatchJob: Job? = null
     private var originSize = 0
-    private var finishCount = 0
+    // 完成数直接以“已落结果”为准：以前自己在 onEach 里 ++，
+    // 某条在 checkSource 里抛异常提前返回时就不加了，145 条只算 42 条
+    private val finishCount: Int
+        get() = CheckResultStore.sessionDoneCount
 
     /** 本批要校验的全部 url，停滞收尾时用来算哪些还没回来 */
     private var sessionIds: List<String> = emptyList()
@@ -143,13 +146,11 @@ class CheckSourceService : BaseService() {
                 }
             }.onStart {
                 originSize = ids.size
-                finishCount = ids.count { it in doneSet }
                 notificationMsg = getString(R.string.progress_show, "", finishCount, originSize)
                 upNotification()
             }.onEachParallel(threadCount) {
                 checkSource(it)
             }.onEach {
-                finishCount++
                 notificationMsg = getString(
                     R.string.progress_show,
                     it.bookSourceName,

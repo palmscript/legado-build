@@ -3,6 +3,7 @@ package io.legado.app.model
 import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 校验结果与进度存储。
@@ -24,6 +25,19 @@ object CheckResultStore {
 
     private var sessionTotal = 0
         private set
+
+    /**
+     * 本次会话真正落了结果的 url（内存态）。
+     *
+     * 以前"完成数"靠回读 progress.txt 推算：缓冲还没落盘、写失败、或者某条在
+     * checkSource 里抛异常没走到计数那一步，都会让数字和实际入库条数对不上，
+     * 出现过 145 条只算 42 条完成。改成以 record 为准的内存集合，
+     * 计数与"未返回清单"都从这一份来，不再猜。
+     */
+    private val sessionDoneSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** 本次会话已完成（已落结果）的条数 */
+    val sessionDoneCount: Int get() = sessionDoneSet.size
 
     val resultPath: String get() = resultFile.absolutePath
 
@@ -55,6 +69,8 @@ object CheckResultStore {
             progressFile.writeText("$fingerprint\n")
             emptySet()
         }
+        sessionDoneSet.clear()
+        sessionDoneSet.addAll(done)
         return done
     }
 
@@ -69,13 +85,7 @@ object CheckResultStore {
     @Synchronized
     fun sessionPendingIds(allIds: List<String>): List<String> {
         flush()
-        val done = runCatching {
-            progressFile.readLines().drop(1)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet()
-        }.getOrDefault(emptySet())
-        return allIds.filter { it !in done }
+        return allIds.filter { it !in sessionDoneSet }
     }
 
     /**
@@ -84,6 +94,7 @@ object CheckResultStore {
     fun endSession() {
         flush()
         runCatching { progressFile.delete() }
+        sessionDoneSet.clear()
     }
 
     fun reset() {
@@ -92,6 +103,7 @@ object CheckResultStore {
         progressBuffer.clear()
         resultFile.delete()
         progressFile.delete()
+        sessionDoneSet.clear()
         bufferedCount = 0
     }
 
@@ -112,6 +124,7 @@ object CheckResultStore {
             .append(cleanReason).append('|')
             .append(costMs).append('\n')
         progressBuffer.append(url).append('\n')
+        sessionDoneSet.add(url)
         bufferedCount++
         if (bufferedCount >= FLUSH_EVERY) flush()
     }
