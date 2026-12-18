@@ -3,10 +3,10 @@
 基础版本：legado 3.26.120920（versionCode 10001）
 上游来源：rimvoid/legado（GPL-3.0）
 定制包名：io.legado.app.debug
-构建记录：提交 PENDING
+构建记录：提交 0a8bee1 / run 50270497919
 签名：沿用固定证书（SHA-256 d6441f18…），可覆盖升级，数据保留
-产物：PENDING
-SHA-256：PENDING
+产物：legado定制版_3.26.121817_启动闪退修复_1817.apk，24,277,431 字节
+SHA-256：dbb151fc5562f188eacb71c54efaed01212fb5ab732589f18efdc5438e9980c6
 
 0 本版包含 v1.1.44 的书源校验完成计数改动（代码已在主干，这次一起打包，不必装两版）
 1 修“一打开就闪退、越崩越早、清空数据才能好”这一类启动故障
@@ -23,7 +23,7 @@ SHA-256：PENDING
 基础版本：legado 3.26.120920（versionCode 10001）
 上游来源：rimvoid/legado（GPL-3.0）
 定制包名：io.legado.app.debug
-构建记录：提交 PENDING
+构建记录：提交 5b0704f / run 50251912183（首次 attempt 被 runner 掐断，重跑成功）
 签名：沿用固定证书（SHA-256 d6441f18…），可覆盖升级，数据保留
 产物：PENDING
 SHA-256：PENDING
