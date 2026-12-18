@@ -1,3 +1,25 @@
+[ v1.1.46-custom ]  2026-12-18
+------------------------------------------------------------------------
+基础版本：legado 3.26.120920（versionCode 10001）
+上游来源：rimvoid/legado（GPL-3.0）
+定制包名：io.legado.app.debug
+构建记录：提交 PENDING / run PENDING
+签名：沿用固定证书（SHA-256 d6441f18…），可覆盖升级，数据保留
+产物：PENDING
+SHA-256：PENDING
+
+0 本版纠正 v1.1.45 的误判：那次判断的“-wal 膨胀拖死启动”不是本次闪退的原因，WAL 相关改动保留但不再是结论
+1 真实根因：发现页把当页结果整份转成 JSON 写进缓存（key 前缀 discovery_modern_result_、discovery_suite_snapshot_），下次启动读回来时，Gson 靠字段的泛型签名判断“这一列是 SearchBook”
+2 打包时 R8 把该字段的泛型签名抹掉了：dex 里 books 只剩裸的 Ljava/util/List;，没有 Signature 标注
+3 Gson 拿不到元素类型，就把每条结果解析成 LinkedTreeMap（崩溃日志里的 mj.m，父类 AbstractMap），之后按 SearchBook 强转抛 ClassCastException，主线程协程被打死，进程被杀
+4 因此症状是：一打开就闪退；清空数据又能用（缓存被一并删掉）；再逛一次发现页又崩；逛得越多、缓存越大，越容易在启动读缓存那一步命中，所以“越崩越早”
+5 修法一·救急：开库后一次性删掉两类发现页缓存 key（新增 CacheDao.deleteByKeyPrefix），用偏好开关 purged_discovery_cache_1146 保证只清一次，清完置位
+6 修法二·根治：两份发现页缓存改为手工解析 JSON 顶层字段，books 用 TypeToken.getParameterized(List::class.java, SearchBook::class.java) 显式给出完整类型，嵌套的 widgetBooks、rankedWidgetBooks、widgetSignatures 同样用显式参数化类型，全程不再依赖字段泛型签名
+7 修法三·兜底：解析整体包在 runCatching 里，坏缓存只会被丢弃并记一条日志，不会再拖死启动
+8 proguard 增加两条 keep，强制保留这两个 data class 及其签名，作为第二道保险
+9 v1.1.45 的 checkpoint、每源 50 条落库上限、32MB 启动救援不回退：它们不是本次根因，但确实减少写入与日志体积，留着无害
+
+------------------------------------------------------------------------
 [ v1.1.45-custom ]  2026-12-18
 ------------------------------------------------------------------------
 基础版本：legado 3.26.120920（versionCode 10001）

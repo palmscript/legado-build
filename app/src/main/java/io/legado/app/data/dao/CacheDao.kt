@@ -37,6 +37,9 @@ interface CacheDao {
     @Query("delete from caches where `key` = :key")
     fun delete(key: String)
 
+    @Query("delete from caches where `key` like :prefix || '%'")
+    fun deleteByKeyPrefix(prefix: String): Int
+
     @Query("delete from caches where `key` = :key and value is :value")
     fun deleteIfValueMatches(key: String, value: String?)
 

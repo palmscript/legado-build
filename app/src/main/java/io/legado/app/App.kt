@@ -62,6 +62,7 @@ import io.legado.app.utils.ChineseUtils
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
+import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.isDebuggable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,6 +90,9 @@ class App : Application() {
     private companion object {
         /** -wal 超过这个体积就认为自动归档已经失效，启动前直接丢弃 */
         const val OVERSIZED_WAL_BYTES = 32L * 1024 * 1024
+
+        /** 发现页坏缓存只清一次，清过就置位，之后交给修好的解析逻辑 */
+        const val KEY_PURGED_DISCOVERY_CACHE = "purged_discovery_cache_1146"
     }
 
     private lateinit var oldConfig: Configuration
@@ -206,6 +210,33 @@ class App : Application() {
             appDb.openHelper.writableDatabase
         }.onFailure {
             Log.e("App", "open database before reader data repair failed", it)
+        }
+        purgeBrokenDiscoveryCacheOnce()
+    }
+
+    /**
+     * 清一次发现页缓存，只在升级后第一次启动时做。
+     *
+     * v1.1.45 及更早版本里，发现页缓存的反序列化靠字段的泛型签名去判断
+     * “这列是 SearchBook”，打包时 R8 把这个签名抹掉了，Gson 于是把每条结果
+     * 解析成 LinkedTreeMap，之后按 SearchBook 强转必然抛 ClassCastException，
+     * 表现就是“一打开就闪退、清空数据又能用、再逛一次发现页又崩”。
+     *
+     * 这些缓存本来就是可重建的，删掉零损失；不删的话，装上新包第一次启动
+     * 仍会读到旧缓存，照样崩在同一个地方。所以这里是让新包能顺利起来的前提，
+     * 不是可选优化。
+     */
+    private fun purgeBrokenDiscoveryCacheOnce() {
+        runCatching {
+            if (getPrefBoolean(KEY_PURGED_DISCOVERY_CACHE, false)) {
+                return@runCatching
+            }
+            appDb.cacheDao.deleteByKeyPrefix("discovery_modern_result_")
+            appDb.cacheDao.deleteByKeyPrefix("discovery_suite_snapshot_")
+            putPrefBoolean(KEY_PURGED_DISCOVERY_CACHE, true)
+            AppLog.put("发现页缓存解析存在类型隐患，已清理一次旧缓存")
+        }.onFailure {
+            Log.e("App", "purge discovery cache failed", it)
         }
     }
 

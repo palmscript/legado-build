@@ -170,3 +170,9 @@ cn.hutool.core.util.**{*;}
     public <init>(android.content.Context, android.util.AttributeSet);
     public <init>(android.content.Context, android.util.AttributeSet, int);
 }
+
+# 发现页缓存的两份 data class：字段里有 List<SearchBook>，Gson 反序列化要读泛型签名。
+# R8 会把这些“看起来没人用”的签名优化掉，导致元素被当成 LinkedTreeMap，
+# 之后强转 SearchBook 抛 ClassCastException，表现是一打开就闪退。这里强制保留。
+-keep class io.legado.app.ui.main.explore.ModernDiscoverResultCache { *; }
+-keep class io.legado.app.ui.main.explore.DiscoverySuitePageSnapshot { *; }

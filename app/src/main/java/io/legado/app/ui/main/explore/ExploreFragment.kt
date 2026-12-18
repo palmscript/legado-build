@@ -108,6 +108,9 @@ import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeMultiChoiceDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
+import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
+import java.lang.reflect.Type
 import io.legado.app.utils.SearchBookMergeUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.applyMainBottomBarPadding
@@ -731,8 +734,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             key = key,
             cacheName = "套件发现缓存"
         ) ?: return null
-        val snapshot = GSON.fromJsonObject<DiscoverySuitePageSnapshot>(raw)
-            .getOrNull()
+        val snapshot = parseSuiteSnapshotCache(raw)
             ?.takeIf { it.suiteId == suiteId && it.signature == signature }
             ?.compactForCache()
             ?.takeIf { it.hasBooks() }
@@ -1857,8 +1859,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             key = key,
             cacheName = "发现页面缓存"
         ) ?: return null
-        val cache = GSON.fromJsonObject<ModernDiscoverResultCache>(raw)
-            .getOrNull()
+        val cache = parseModernDiscoverCache(raw)
             ?.takeIf { it.sourceUrl == sourceUrl && it.tagUrl == tagUrl }
             ?.takeIf { it.books.isNotEmpty() }
             ?.let { parsed ->
@@ -3994,6 +3995,87 @@ private const val RANKED_SUITE_SNAPSHOT_BOOK_LIMIT = 24
 private const val DISCOVERY_SUITE_SNAPSHOT_WIDGET_LIMIT = 20
 private const val DISCOVERY_MODERN_CACHE_BOOK_LIMIT = 80
 private const val DISCOVERY_CACHE_TTL_MS = 72L * 60L * 60L * 1000L
+
+/**
+ * 解析发现页缓存时不走 Gson 的“按字段泛型反射”那条路。
+ *
+ * 打包时 R8 会把 data class 里 List<SearchBook> 这类字段的泛型签名抹掉，
+ * Gson 拿不到元素类型，就把每条结果解析成 LinkedTreeMap（混淆后就是崩溃日志里的 mj.m），
+ * 之后按 SearchBook 强转必然抛 ClassCastException，主线程协程被打死，进程被杀。
+ * 表现就是：一打开就闪退；清空数据（缓存一并删掉）又能用；再逛一次发现页又崩。
+ *
+ * 这里改成显式指定 List<SearchBook> 的完整类型，全程不依赖字段签名；
+ * 并且整体包在 runCatching 里，坏缓存只会被丢弃，不会再拖死启动。
+ */
+private val DISCOVERY_BOOKS_TYPE: Type =
+    TypeToken.getParameterized(List::class.java, SearchBook::class.java).type
+
+private val DISCOVERY_WIDGET_BOOKS_TYPE: Type = TypeToken.getParameterized(
+    Map::class.java,
+    String::class.java,
+    DISCOVERY_BOOKS_TYPE
+).type
+
+private val DISCOVERY_RANKED_WIDGET_BOOKS_TYPE: Type = TypeToken.getParameterized(
+    Map::class.java,
+    String::class.java,
+    DISCOVERY_WIDGET_BOOKS_TYPE
+).type
+
+private val DISCOVERY_STRING_MAP_TYPE: Type = TypeToken.getParameterized(
+    Map::class.java,
+    String::class.java,
+    String::class.java
+).type
+
+private fun parseModernDiscoverCache(raw: String): ModernDiscoverResultCache? = runCatching {
+    val obj = GSON.fromJson(raw, JsonObject::class.java) ?: return@runCatching null
+    val sourceUrl = obj.primitiveString("sourceUrl") ?: return@runCatching null
+    ModernDiscoverResultCache(
+        sourceUrl = sourceUrl,
+        tagUrl = obj.primitiveString("tagUrl").orEmpty(),
+        books = obj.get("books")?.let {
+            GSON.fromJson<List<SearchBook>>(it, DISCOVERY_BOOKS_TYPE)
+        } ?: emptyList(),
+        nextPage = obj.primitiveInt("nextPage") ?: 2,
+        hasMore = obj.primitiveBoolean("hasMore") ?: true,
+        savedAt = obj.primitiveLong("savedAt") ?: 0L
+    )
+}.getOrNull()
+
+private fun parseSuiteSnapshotCache(raw: String): DiscoverySuitePageSnapshot? = runCatching {
+    val obj = GSON.fromJson(raw, JsonObject::class.java) ?: return@runCatching null
+    val suiteId = obj.primitiveString("suiteId") ?: return@runCatching null
+    val signature = obj.primitiveString("signature") ?: return@runCatching null
+    DiscoverySuitePageSnapshot(
+        suiteId = suiteId,
+        signature = signature,
+        widgetBooks = obj.get("widgetBooks")?.let {
+            GSON.fromJson<Map<String, List<SearchBook>>>(it, DISCOVERY_WIDGET_BOOKS_TYPE)
+        } ?: emptyMap(),
+        rankedWidgetBooks = obj.get("rankedWidgetBooks")?.let {
+            GSON.fromJson<Map<String, Map<String, List<SearchBook>>>>(
+                it,
+                DISCOVERY_RANKED_WIDGET_BOOKS_TYPE
+            )
+        } ?: emptyMap(),
+        widgetSignatures = obj.get("widgetSignatures")?.let {
+            GSON.fromJson<Map<String, String>>(it, DISCOVERY_STRING_MAP_TYPE)
+        } ?: emptyMap()
+    )
+}.getOrNull()
+
+private fun JsonObject.primitiveString(name: String): String? =
+    get(name)?.takeIf { it.isJsonPrimitive }?.asString
+
+private fun JsonObject.primitiveInt(name: String): Int? =
+    runCatching { get(name)?.takeIf { it.isJsonPrimitive }?.asInt }.getOrNull()
+
+private fun JsonObject.primitiveBoolean(name: String): Boolean? =
+    runCatching { get(name)?.takeIf { it.isJsonPrimitive }?.asBoolean }.getOrNull()
+
+private fun JsonObject.primitiveLong(name: String): Long? =
+    runCatching { get(name)?.takeIf { it.isJsonPrimitive }?.asLong }.getOrNull()
 private const val DISCOVERY_CLASSIC_FLOW_COALESCE_DELAY_MS = 120L
 private const val DISCOVERY_MODERN_CACHE_PREFIX = "discovery_modern_result_"
 private const val DISCOVERY_SUITE_CACHE_PREFIX = "discovery_suite_snapshot_"
