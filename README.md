@@ -57,6 +57,16 @@
 
 本版已完成自动化与浏览器检查，尚未完成 Android 真机显示、触控和整机帧率验收。问题反馈请提供版本、渲染模式和复现步骤。
 
+## 版本与文档
+
+本仓库按版本留档：每一次改动的源码、升级日志与版本对照都在同一个提交里，可以顺着 tag 往回查。
+
+- [升级日志](docs/升级日志.txt)：按版本号顺序，每版改了什么、为什么改
+- [版本档案](docs/版本档案.md)：每版对应的提交、tag、构建 run、versionName 与说明
+- [待办清单](docs/待办清单.txt)：正在做、已做完与被否掉的事项
+- [产物与源码清单](docs/产物与源码清单.md)：各版产物的文件名、体积与校验值
+- 版本 tag 形如 `v1.1.46`，一个 tag 对应一次构建；Release 页面附 APK、升级日志与源码压缩包
+
 ## 开源与致谢
 
 感谢 [gedoor/legado](https://github.com/gedoor/legado)、[Luoyacheng/legado](https://github.com/Luoyacheng/legado) 及上游贡献者。定时任务功能感谢明月的贡献与支持。
