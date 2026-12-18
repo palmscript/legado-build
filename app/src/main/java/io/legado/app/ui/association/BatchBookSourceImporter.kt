@@ -134,7 +134,9 @@ object BatchBookSourceImporter {
         postProcess: Boolean = true,
         holder: ImportStreamHolder? = null,
         // 一个文件包成一个事务：一个文件只提交一次，也不再出现"半个文件写进去了"的中间态
-        singleTransaction: Boolean = false
+        singleTransaction: Boolean = false,
+        // 卡死时要把"已经真写进库多少条"报出去，所以计数要从外面传进来
+        stats: ImportLiveStats? = null
     ): BatchImportSummary = withContext(Dispatchers.IO) {
         // 打开文件这一步会进内容提供器，网盘、分享目录这类来源可能一直不回。
         // 以前没有时限，看门狗也管不到它，整批就停在那一个百分比上。
