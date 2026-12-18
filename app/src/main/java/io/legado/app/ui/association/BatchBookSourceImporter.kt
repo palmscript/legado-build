@@ -82,6 +82,8 @@ class ImportLiveStats {
     @Volatile var updated = 0
     @Volatile var skipped = 0
     @Volatile var failed = 0
+    /** 攒着还没提交的条数。卡死时报出去，用户才知道差多少没进去 */
+    @Volatile var pending = 0
 }
 
 class ImportStreamHolder {
@@ -110,6 +112,15 @@ object BatchBookSourceImporter {
      * 攒到 200 再一次提交，既少落盘又不至于丢太多——卡死时最多丢最后这不到 200 条
      */
     private const val BATCH_SIZE = 200
+
+    /**
+     * 兜底提交间隔。
+     *
+     * 只按条数攒批有个坑：一个文件前面几千条都是重复（直接跳过、不进批），
+     * 末尾只剩几十条新的，永远攒不满一批，读流一停就全丢。
+     * 所以再加一条时间线：手上攒着东西超过 1.5 秒就提交，卡死时顶多丢这 1.5 秒内的。
+     */
+    private const val FLUSH_INTERVAL_MS = 1_500L
 
     /** 失败明细最多记录条数，防止列表本身过大 */
     private const val MAX_ERROR_LINES = 500
@@ -262,6 +273,16 @@ object BatchBookSourceImporter {
         var pendingUpdated = 0
         var committedAdded = 0
         var committedUpdated = 0
+        var lastFlushAt = System.currentTimeMillis()
+        // 三件事并发：读线程在 handle 里往批里加条目、读线程攒够了提交、
+        // 兜底定时器到点在另一个线程提交。批和计数都得上锁
+        val flushLock = Any()
+        // 只按条数攒批有个坑：一个文件前面几千条都是重复（直接跳过、不进批），
+        // 末尾只剩几十条新的，永远攒不满一批，读流一停就全丢。
+        // 读流阻塞时 handle 不再被调用，所以光在 handle 里看时间不够，
+        // 得有别的线程到点来兜：留一次 1.5 秒后的提交
+        val flushFallbackTimer = java.util.Timer("import-flush-fallback", true)
+        var fallbackScheduled = false
         // 最近一次上报进度的时间。以前每 10 条才上报一次，
         // 大文件里读流一停就分不清"卡住了"还是"条数还没攒够 10 条"
         var lastProgressAt = 0L
@@ -270,7 +291,12 @@ object BatchBookSourceImporter {
             if (errors.size < MAX_ERROR_LINES) errors.add(msg)
         }
 
+        /** 对外只认这个入口：批和计数都在锁里动，兜底定时器和读线程不会撞车 */
         fun flush() {
+            synchronized(flushLock) { flushCore() }
+        }
+
+        fun flushCore() {
             if (pending.isEmpty()) return
             val batchSize = pending.size
             runCatching {
@@ -296,6 +322,32 @@ object BatchBookSourceImporter {
             pendingAdded = 0
             pendingUpdated = 0
             pending.clear()
+            lastFlushAt = System.currentTimeMillis()
+            stats?.pending = 0
+        }
+
+        /** 攒批提交：条数满一批，或者手上这批已经压了超过 1.5 秒 */
+        fun maybeFlush() {
+            val now = System.currentTimeMillis()
+            if (pending.isNotEmpty() &&
+                (pending.size >= BATCH_SIZE || now - lastFlushAt >= FLUSH_INTERVAL_MS)
+            ) {
+                flush()
+            }
+        }
+
+        /** 让另一个线程在 1.5 秒后回来看看，手里还压着东西就提交掉 */
+        fun scheduleFallbackFlush() {
+            if (fallbackScheduled || pending.isEmpty()) return
+            fallbackScheduled = true
+            runCatching {
+                flushFallbackTimer.schedule(object : java.util.TimerTask() {
+                    override fun run() {
+                        fallbackScheduled = false
+                        runCatching { flush() }
+                    }
+                }, FLUSH_INTERVAL_MS)
+            }
         }
 
         fun handle(source: BookSource) {
@@ -317,15 +369,21 @@ object BatchBookSourceImporter {
             val conflict = resolveBookSourceImportConflict(source, local)
             when {
                 conflict.isNew -> {
-                    pending.add(prepareBookSourceForImport(source, local, options))
-                    added++
-                    pendingAdded++
+                    val prepared = prepareBookSourceForImport(source, local, options)
+                    synchronized(flushLock) {
+                        pending.add(prepared)
+                        added++
+                        pendingAdded++
+                    }
                 }
 
                 conflict.isUpdate -> {
-                    pending.add(prepareBookSourceForImport(source, local, options))
-                    updated++
-                    pendingUpdated++
+                    val prepared = prepareBookSourceForImport(source, local, options)
+                    synchronized(flushLock) {
+                        pending.add(prepared)
+                        updated++
+                        pendingUpdated++
+                    }
                 }
 
                 else -> {
@@ -333,11 +391,13 @@ object BatchBookSourceImporter {
                     stats?.skipped = skipped
                 }
             }
-            if (pending.size >= BATCH_SIZE) flush()
+            val now = System.currentTimeMillis()
+            synchronized(flushLock) { stats?.pending = pending.size }
+            maybeFlush()
+            scheduleFallbackFlush()
             // 取消每一条都查，进度按 150 毫秒节流上报：
             // 只要读流在动，外面那个看门狗就能立刻看到推进，不会把大文件误判成卡死
             if (ImportResultStore.isCancelRequested) throw ImportCancelledException()
-            val now = System.currentTimeMillis()
             if (now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
                 lastProgressAt = now
                 onProgress(total, source.bookSourceName.ifBlank { "未命名书源" })
@@ -410,6 +470,7 @@ object BatchBookSourceImporter {
                 runCatching { SourceHelp.adjustSortNumber() }
             }
         }
+        flushFallbackTimer.cancel()
         if (parseError != null) recordError("解析中断：$parseError")
         if (total == 0) throw IllegalStateException(parseError ?: "没有读到任何书源")
         return BatchImportSummary(

@@ -371,9 +371,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                                 totalAdded += stats.added
                                 totalUpdated += stats.updated
                                 totalSkippedEntries += stats.skipped
+                                // 只说"已导入 N 条"容易误读：N 是 0 的时候，
+                                // 分不清是整份白读，还是这文件跟库里本来就一样、全被判重复。
+                                // 所以把新增、更新、还没写进去的末批都写出来
                                 sb.appendLine(
                                     "【${index + 1}】$importFileName：读流停滞（${FILE_STALL_MS / 1000} 秒没有推进），" +
-                                        "已导入 $imported 条，部分导入"
+                                        "已导入 $imported 条（新增 ${stats.added}、更新 ${stats.updated}），" +
+                                        "末批 ${stats.pending} 条没来得及写，部分导入"
                                 )
                                 AppLog.put(
                                     "批量导入部分导入（$importFileName）：读流停滞，已导入 $imported 条"
