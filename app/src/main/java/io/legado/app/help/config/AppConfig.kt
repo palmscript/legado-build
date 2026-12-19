@@ -2554,6 +2554,15 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val ignoreAudioFocus get() = appCtx.getPrefBoolean(PreferKey.ignoreAudioFocus, false)
 
+    /**
+     * TTS 引擎沉默自动重起。
+     * 引擎的 onStart/onDone 迟到或干脆不来时，靠这个开关让朗读自己往下走，
+     * 而不是干等一个可能永远不来的回调。默认开。
+     */
+    var ttsSilenceRecovery
+        get() = appCtx.getPrefBoolean(PreferKey.ttsSilenceRecovery, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.ttsSilenceRecovery, value)
+
     var pauseReadAloudWhilePhoneCalls
         get() = appCtx.getPrefBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, value)

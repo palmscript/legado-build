@@ -359,6 +359,7 @@ object PreferKey {
     const val pageAnimationSpeed = "pageAnimationSpeed"
     const val showAddToShelfAlert = "showAddToShelfAlert"
     const val ignoreAudioFocus = "ignoreAudioFocus"
+    const val ttsSilenceRecovery = "ttsSilenceRecovery"
     const val parallelExportBook = "parallelExportBook"
     const val progressBarBehavior = "progressBarBehavior"
     const val sourceEditMaxLine = "sourceEditMaxLine"

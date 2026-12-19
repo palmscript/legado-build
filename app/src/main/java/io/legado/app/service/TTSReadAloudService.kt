@@ -2,6 +2,7 @@ package io.legado.app.service
 
 import android.app.PendingIntent
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.lifecycle.lifecycleScope
@@ -21,6 +22,7 @@ import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
@@ -69,6 +71,19 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     private val queueWindow = TtsQueueWindow(TTS_QUEUE_WINDOW_SIZE)
     private var queueContext: QueueContext? = null
     private val TAG = "TTSReadAloudService"
+
+    // ---- 引擎沉默看门狗 ----
+    // 引擎的 onStart/onDone 只是进度信令，不是事实。有些引擎在两次 speak 之间自己放弃
+    // 焦点、进程被省电策略冻结，回调就迟到甚至不来；队列没人补填，朗读停在原地，
+    // 播放条却还画着"进行中"。这里不看某个 utterance 的回调是否准时，
+    // 只看"整体有没有进展"：预计该念完的时间到了还没有任何回调，就自己接管。
+    @Volatile
+    private var lastTtsCallbackAt = SystemClock.elapsedRealtime()
+
+    @Volatile
+    private var silenceRecoveries = 0
+
+    private var silenceWatchdogJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -196,6 +211,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }.onError {
             AppLog.put("tts朗读出错\n${it.localizedMessage}", it, true)
         }
+        startSilenceWatchdog(sessionId)
     }
 
     private fun fillTtsQueue(ref: UtteranceRef): QueueFillResult {
@@ -300,6 +316,69 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         initTts()
     }
 
+    private fun markTtsCallback() {
+        lastTtsCallbackAt = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * 估算当前这段念完要多久。
+     * 故意取保守上限：宁可判晚，也不要把还在念的一句抢掉。
+     */
+    private fun expectedCueDurationMs(cueIndex: Int): Long {
+        val length = contentList.getOrNull(cueIndex)?.length ?: 0
+        val speed = ((AppConfig.ttsSpeechRate + 5) / 10f).coerceIn(0.5f, 2.0f)
+        val base = (length * 210L / speed).toLong()
+        return (base * 1.4f + 900L).toLong().coerceIn(2600L, 30000L)
+    }
+
+    private fun startSilenceWatchdog(sessionId: Long) {
+        silenceWatchdogJob?.cancel()
+        silenceWatchdogJob = null
+        if (!AppConfig.ttsSilenceRecovery) return
+        markTtsCallback()
+        silenceWatchdogJob = lifecycleScope.launch {
+            while (true) {
+                delay(900)
+                if (!isCurrentReadAloudSession(sessionId) || pause) return@launch
+                if (!AppConfig.ttsSilenceRecovery || !ttsInitFinish) continue
+                val expected = expectedCueDurationMs(nowSpeak)
+                val silent = SystemClock.elapsedRealtime() - lastTtsCallbackAt
+                if (silent < expected) continue
+                if (silenceRecoveries >= 3) {
+                    AppLog.put("TTS 引擎连续沉默 ${silenceRecoveries} 次，停止自动接管")
+                    return@launch
+                }
+                silenceRecoveries++
+                AppLog.put(
+                    "TTS 引擎沉默 ${silent}ms（预期 ${expected}ms），第 ${silenceRecoveries} 次接管，" +
+                            "当前第 ${nowSpeak} 段"
+                )
+                markTtsCallback()
+                // 播放条不能一直画"进行中"：既然判定它该出声了，就把状态推过去
+                postReadAloudPlaybackPhase(
+                    ReadAloudPlaybackState.PHASE_PLAYING,
+                    cueIndex = nowSpeak
+                )
+                // 先试续填队列：窗口还在的话，不用把当前这段重念一遍
+                val ref = synchronized(queueStateLock) {
+                    queueContext?.ref?.takeIf { queueWindow.isActive(it.queueToken) }
+                }
+                val filled = if (ref != null) {
+                    runCatching { fillTtsQueue(ref).addedCount }.getOrDefault(0)
+                } else 0
+                if (filled > 0) continue
+                // 续不上只能重起：清掉引擎自己的队列，从当前段重新填
+                runCatching { textToSpeech?.stop() }
+                synchronized(queueStateLock) {
+                    utteranceGeneration.incrementAndGet()
+                    queueWindow.clear()
+                    queueContext = null
+                }
+                play()
+            }
+        }
+    }
+
     private fun moveToNextChapterAfterEmptyQueue(ref: UtteranceRef) {
         val active = synchronized(queueStateLock) {
             activeQueueContextLocked(ref) != null && queueWindow.queuedCount == 0
@@ -332,6 +411,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
     @Synchronized
     override fun playStop() {
+        silenceWatchdogJob?.cancel()
+        silenceWatchdogJob = null
         speakJob?.cancel()
         speakJob = null
         pendingPlayOnInit = false
@@ -403,9 +484,21 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             }
         }
 
+        private fun looseCueIndex(utteranceId: String?): Int? =
+            utteranceId
+                ?.removePrefix("${AppConst.APP_TAG}|")
+                ?.split('|')
+                ?.getOrNull(2)
+                ?.toIntOrNull()
+
         override fun onStart(s: String) {
-            val cueIndex = utteranceRef(s)?.cueIndex ?: return
+            markTtsCallback()
+            silenceRecoveries = 0
+            val ref = utteranceRef(s)
+            val cueIndex = ref?.cueIndex ?: looseCueIndex(s) ?: return
             if (pause) return
+            // 旧队列的迟到回调：只认当前这一段，别去动已经前进的进度
+            if (ref == null && cueIndex != nowSpeak) return
             if (cueIndex != nowSpeak) {
                 syncToCueIndex(cueIndex)
             }
@@ -430,14 +523,27 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }
 
         override fun onDone(s: String) {
+            markTtsCallback()
+            silenceRecoveries = 0
             LogUtils.d(TAG, "onDone utteranceId:$s")
-            val ref = utteranceRef(s) ?: return
+            val ref = utteranceRef(s)
+            if (ref == null) {
+                // 认不回来的旧队列回调，交给看门狗，不在这里静默吞掉
+                LogUtils.d(TAG, "onDone 未匹配当前队列 utteranceId:$s")
+                return
+            }
             finishUtteranceAndRefill(ref)
+        }
+
+        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+            markTtsCallback()
+            super.onStop(utteranceId, interrupted)
         }
 
         override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
             super.onRangeStart(utteranceId, start, end, frame)
-            val cueIndex = utteranceRef(utteranceId)?.cueIndex ?: return
+            markTtsCallback()
+            val cueIndex = utteranceRef(utteranceId)?.cueIndex ?: looseCueIndex(utteranceId) ?: return
             if (pause) return
             if (cueIndex != nowSpeak) {
                 syncToCueIndex(cueIndex)
@@ -458,7 +564,12 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
-            val ref = utteranceRef(utteranceId) ?: return
+            markTtsCallback()
+            val ref = utteranceRef(utteranceId)
+            if (ref == null) {
+                LogUtils.d(TAG, "onError 未匹配当前队列 errorCode:$errorCode")
+                return
+            }
             val cueIndex = ref.cueIndex
             postReadAloudPlaybackPhase(
                 ReadAloudPlaybackState.PHASE_ERROR,
@@ -481,6 +592,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
         @Deprecated("Deprecated in Java")
         override fun onError(s: String) {
+            markTtsCallback()
             val ref = utteranceRef(s) ?: return
             val cueIndex = ref.cueIndex
             postReadAloudPlaybackPhase(

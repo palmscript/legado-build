@@ -377,6 +377,12 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     defaultValue = false
                 ),
                 switch(
+                    key = PreferKey.ttsSilenceRecovery,
+                    title = "引擎沉默自动接管",
+                    summary = "引擎的回调迟到或不回调时，朗读自己往下走，不让它停顿、也不让播放条一直转圈",
+                    defaultValue = true
+                ),
+                switch(
                     key = PreferKey.pauseReadAloudWhilePhoneCalls,
                     title = getString(R.string.pause_read_aloud_while_phone_calls_title),
                     summary = getString(R.string.pause_read_aloud_while_phone_calls_summary),
