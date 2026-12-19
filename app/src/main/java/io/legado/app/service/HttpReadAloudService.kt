@@ -256,18 +256,26 @@ class HttpReadAloudService : BaseReadAloudService(),
                     markHttpAudioProgress()
                     continue
                 }
-                // 播放列表还空着，说明整章音频都还没合成回来，这段交给合成任务自己收尾
-                if (exoPlayer.mediaItemCount <= 0) continue
+                // 播放列表空着、或播放器在 IDLE，说明音频还没合成回来。
+                // 起步那一小段是正常的，但不能把它当成“合成还活着”就永远跳过：
+                // 22:29:39 那次就是这样，列表一直没内容，看门狗一路 continue，
+                // 49 秒里一次都没接管，最后是用户自己按了停止。
+                // 所以这里给 20 秒的宽容期，过了就照常按挂起处理。
                 val state = exoPlayer.playbackState
-                if (state == Player.STATE_IDLE) continue
-                // 播放器确实在出声，就说明它是活的：刷新心跳并清掉接管计数
-                if (exoPlayer.isPlaying) {
-                    markHttpAudioProgress()
-                    httpAudioRecoveries = 0
-                    continue
-                }
                 val idle = SystemClock.elapsedRealtime() - lastHttpAudioProgressAt
-                if (idle < expectedHttpAudioDurationMs(nowSpeak)) continue
+                val waitingForAudio = exoPlayer.mediaItemCount <= 0 || state == Player.STATE_IDLE
+                if (waitingForAudio) {
+                    // 音频还没进列表，宽容期一到直接判挂起，不再叠加“本段该响多久”
+                    if (idle < 20_000L) continue
+                } else {
+                    if (exoPlayer.isPlaying) {
+                        // 播放器确实在出声，就说明它是活的：刷新心跳并清掉接管计数
+                        markHttpAudioProgress()
+                        httpAudioRecoveries = 0
+                        continue
+                    }
+                    if (idle < expectedHttpAudioDurationMs(nowSpeak)) continue
+                }
                 if (httpAudioRecoveries >= 3) {
                     AppLog.put("云端朗读连续挂起 ${httpAudioRecoveries} 次，停止自动接管")
                     return@launch
