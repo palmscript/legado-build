@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.net.toUri
@@ -210,6 +211,91 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
     private val downloadTaskActiveLock = Mutex()
 
+    /**
+     * 云端朗读挂起看门狗。
+     *
+     * 音频是一次把整章塞进播放列表的，但“塞进列表”和“真的响起来”是两件事。
+     * 一段念完，如果下一段的音频还没合成回来，就会停在“准备朗读”里干等，
+     * 而且没有任何回调会通知这件事——只能自己盯。
+     * 日志里的现场就是：18:03:25 进了 preparing，一直停到 18:04:31 用户自己
+     * 进了一次发言人设置才被重建，中间 65 秒没有一次推进。
+     */
+    private var lastHttpAudioProgressAt = 0L
+    private var httpAudioWatchdogJob: Job? = null
+    private var httpAudioRecoveries = 0
+
+    private fun markHttpAudioProgress() {
+        lastHttpAudioProgressAt = SystemClock.elapsedRealtime()
+    }
+
+    /** 预计这一段该响多久：优先用音频真实时长，拿不到就按字数估 */
+    private fun expectedHttpAudioDurationMs(cueIndex: Int): Long {
+        val duration = runCatching { exoPlayer.duration }.getOrDefault(0L)
+        if (duration > 0L) {
+            return (duration * 1.25).toLong().coerceIn(3_000L, 60_000L)
+        }
+        val textLength = contentList.getOrNull(cueIndex)?.length ?: 0
+        if (textLength <= 0) return 8_000L
+        val speed = readAloudSpeedFactor().coerceIn(0.5f, 2.0f)
+        val estimated = (textLength * 210L / speed * 1.4f).toLong() + 900L
+        return estimated.coerceIn(4_000L, 40_000L)
+    }
+
+    private fun startHttpAudioWatchdog() {
+        httpAudioWatchdogJob?.cancel()
+        httpAudioWatchdogJob = null
+        if (!AppConfig.httpAudioWatchdog) return
+        markHttpAudioProgress()
+        httpAudioRecoveries = 0
+        httpAudioWatchdogJob = lifecycleScope.launch {
+            while (true) {
+                delay(900)
+                // 暂停时别退出：resumeReadAloud 只置 pause=false，不会重走 play()，
+                // 一旦在这里 return，恢复播放之后就没有人盯着了。
+                // 暂停期间也要刷新心跳，否则一恢复就拿着几小时前的时间差误判。
+                if (pause) {
+                    markHttpAudioProgress()
+                    continue
+                }
+                if (!AppConfig.httpAudioWatchdog) continue
+                // 播放列表还空着，说明整章音频都还没合成回来，这段交给合成任务自己收尾
+                if (exoPlayer.mediaItemCount <= 0) continue
+                val state = exoPlayer.playbackState
+                if (state == Player.STATE_IDLE) continue
+                // 播放器确实在出声，就说明它是活的：刷新心跳并清掉接管计数
+                if (exoPlayer.isPlaying) {
+                    markHttpAudioProgress()
+                    httpAudioRecoveries = 0
+                    continue
+                }
+                val idle = SystemClock.elapsedRealtime() - lastHttpAudioProgressAt
+                if (idle < expectedHttpAudioDurationMs(nowSpeak)) continue
+                if (httpAudioRecoveries >= 3) {
+                    AppLog.put("云端朗读连续挂起 ${httpAudioRecoveries} 次，停止自动接管")
+                    return@launch
+                }
+                httpAudioRecoveries++
+                AppLog.put(
+                    "云端朗读挂起 ${idle}ms，第 ${httpAudioRecoveries} 次接管，" +
+                            "播放状态 $state，当前第 ${nowSpeak} 段"
+                )
+                markHttpAudioProgress()
+                postReadAloudPlaybackPhase(
+                    ReadAloudPlaybackState.PHASE_BUFFERING,
+                    cueIndex = nowSpeak,
+                    message = "音频恢复中"
+                )
+                // 先试把“等着的那一句”接上：可能音频已经到了，只是没被接上
+                if (pendingCueIndex != null) {
+                    startPendingCue()
+                    if (pendingCueIndex == null) continue
+                }
+                // 还接不上就重起当前这一段
+                retryCurrentCue()
+            }
+        }
+    }
+
     private data class NextChapterSpeechPlan(
         val chapter: TextChapter,
         val plan: ReadAloudSpeechPlan
@@ -245,6 +331,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onDestroy() {
+        httpAudioWatchdogJob?.cancel()
+        httpAudioWatchdogJob = null
         runCatching { systemTts?.stop() }
         runCatching { systemTts?.shutdown() }
         systemTts = null
@@ -274,6 +362,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             } else {
                 downloadAndPlayAudios()
             }
+            startHttpAudioWatchdog()
         }
     }
 
@@ -281,6 +370,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         downloadTask?.cancel()
         pendingCueIndex = null
         resumeCheckHandler.removeCallbacks(resumeCheckRunnable)
+        httpAudioWatchdogJob?.cancel()
+        httpAudioWatchdogJob = null
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         exoPlayer.volume = 1f
@@ -340,6 +431,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             exoPlayer.play()
             postExoPlaybackPhase()
+            markHttpAudioProgress()
         } else {
             exoPlayer.pause()
             super.pauseReadAloud(abandonFocus = false)
@@ -371,6 +463,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             exoPlayer.play()
         }
         postExoPlaybackPhase()
+        markHttpAudioProgress()
         upPlayPos()
     }
 
@@ -1409,6 +1502,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
             playErrorNo = 0
+            markHttpAudioProgress()
+            httpAudioRecoveries = 0
         }
         if (mediaItemCueIndex(mediaItem) != null) {
             syncToMediaItemCue(mediaItem)
@@ -1439,6 +1534,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         super.onIsPlayingChanged(isPlaying)
         postExoPlaybackPhase()
         if (isPlaying) {
+            markHttpAudioProgress()
+            httpAudioRecoveries = 0
             upPlayPos()
         }
         // 被读屏、来电这类外部声音顶停时，隔一会儿自己接回去。
@@ -1454,6 +1551,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         downloadTask?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        // 刚重启过，别让看门狗拿着上一次的时间差立刻再判一次
+        markHttpAudioProgress()
         lifecycleScope.launch {
             delay((playErrorNo * 700L).coerceAtMost(3500L))
             if (pause || nowSpeak !in contentList.indices) return@launch

@@ -360,6 +360,7 @@ object PreferKey {
     const val showAddToShelfAlert = "showAddToShelfAlert"
     const val ignoreAudioFocus = "ignoreAudioFocus"
     const val ttsSilenceRecovery = "ttsSilenceRecovery"
+    const val httpAudioWatchdog = "httpAudioWatchdog"
     const val parallelExportBook = "parallelExportBook"
     const val progressBarBehavior = "progressBarBehavior"
     const val sourceEditMaxLine = "sourceEditMaxLine"

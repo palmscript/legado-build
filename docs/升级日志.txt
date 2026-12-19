@@ -1,3 +1,47 @@
+[ v1.1.48-custom ]  2026-12-19
+------------------------------------------------------------------------
+基础版本：legado 3.26.120920（versionCode 10001）
+上游来源：rimvoid/legado（GPL-3.0）
+定制包名：io.legado.app.debug
+构建记录：提交 待回填 / run 待回填
+签名：沿用固定证书（SHA-256 d6441f18…），可覆盖升级，数据保留
+产物：待回填
+SHA-256：待回填
+
+0 本版纠正 v1.1.47 的修错对象：那一版的心跳看门狗只装在 TTSReadAloudService（系统 TTS），
+  而用户实际朗读走的是 HTTP TTS（云端音源）。日志实证：12-19 18:02:45 那次朗读，
+  Intent 是 act=play cmp=io.legado.app.debug/io.legado.app.service.HttpReadAloudService，
+  全程没有一条 initTts，也没有一条“TTS 引擎沉默”——看门狗根本没跑，所以“问题依旧”是必然。
+1 日志里的真实现场：18:02:45 起播（cue 26），逐句推进到 18:03:25（cue 49）后进入 preparing；
+  此后到 18:04:31 整整 65.9 秒没有任何一次状态推进，最后是用户自己进了一次“发言人分组管理”
+  触发了 readAloudConfigChanged(scope=engine) 才被重建，并从 cue 47 倒退重来。
+2 根因：HttpReadAloudService 没有“该响没响”的兜底。它把整章音频一次性塞进播放列表，
+  正常靠 STATE_ENDED → updateNextPos() 往下走，出错靠 onPlayerError → retryCurrentCue()。
+  但“下一段音频还没合成回来”“播放位置停住不再走”这两种情况没有任何回调通知，
+  代码只能停在原地等，表现为停在准备中、播放条一直转。
+3 修法一·挂起看门狗：新增 startHttpAudioWatchdog，每 900ms 看一次。
+  播放器 isPlaying 为真即视为活着，刷新心跳并清零接管计数；否则按“距上次进展”累计静默。
+  预期时长优先用 exoPlayer.duration × 1.25（夹 3～60 秒），拿不到就按字数 × 210ms ÷ 语速 × 1.4 + 900ms（夹 4～40 秒）。
+4 修法二·接管顺序：先接“等着的那一句”（pendingCueIndex 非空就 startPendingCue，可能音频已到只是没接上），
+  接上了就不重念；还接不上才 retryCurrentCue()，重起当前这一段。不再一上来就把整章重下。
+5 修法三·防死循环：连续接管 3 次即停止自动接管并记日志“云端朗读连续挂起 N 次，停止自动接管”；
+  只要播放器恢复出声（isPlaying 为真）或自然切句（onMediaItemTransition AUTO），计数立刻清零。
+6 修法四·暂停不退出：resumeReadAloud() 只把 pause 置 false、不会重走 play()，
+  所以看门狗在暂停时不能 return，只能继续循环并刷新心跳，否则一恢复就没有人盯着，
+  而且会拿着几小时前的时间差误判一次。
+7 修法五·心跳点补齐：play() 启动；playStop()/onDestroy() 取消；moveToCue 起播、startPendingCue 接上、
+  onIsPlayingChanged(true)、onMediaItemTransition(AUTO)、retryCurrentCue 之后都刷新。
+8 开关：朗读设置新增“云端音频挂起自动接管”（PreferKey httpAudioWatchdog），默认开；
+  关掉即完全回到旧行为，一键回退。
+9 纠正一条此前的判断：v1.1.47 日志里那两处 5 秒空档不是朗读停顿，是熄屏与亮屏
+  （18:03:26 备份写完后 18:03:32 SCREEN_ON），已核对，不作为证据。
+10 引擎跟随：日志确认所选引擎存的是空值（引擎列表“系统默认”项 value 为空串），
+  所以系统默认引擎一换，legado 下次 initTts 就跟着换。用户决定不固定、保持跟随，本版不改；
+  方案存档在 docs/待办清单.txt，需要时再翻。
+11 已知风险：估算偏短时可能提前接管，把正好在合成的一句重下一遍；
+  真实时长优先这条已压住绝大多数情况，极慢网络下仍可能连续触发，届时看日志里的“云端朗读挂起”调系数。
+------------------------------------------------------------------------
+
 [ v1.1.47-custom ]  2026-12-19
 ------------------------------------------------------------------------
 基础版本：legado 3.26.120920（versionCode 10001）
