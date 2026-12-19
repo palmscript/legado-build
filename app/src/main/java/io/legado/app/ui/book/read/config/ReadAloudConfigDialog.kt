@@ -383,12 +383,6 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     defaultValue = true
                 ),
                 switch(
-                    key = PreferKey.httpAudioWatchdog,
-                    title = "云端音频挂起自动接管",
-                    summary = "在线朗读卡在“准备中”或播放位置停住不走时，自动重试当前这一段，不让它一直干等",
-                    defaultValue = true
-                ),
-                switch(
                     key = PreferKey.pauseReadAloudWhilePhoneCalls,
                     title = getString(R.string.pause_read_aloud_while_phone_calls_title),
                     summary = getString(R.string.pause_read_aloud_while_phone_calls_summary),

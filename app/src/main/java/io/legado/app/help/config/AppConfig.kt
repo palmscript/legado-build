@@ -2563,15 +2563,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.ttsSilenceRecovery, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.ttsSilenceRecovery, value)
 
-    /**
-     * 云端朗读（HttpReadAloudService）挂起自动接管。
-     * 一句念完却等不到下一句、或者播放位置停住不再走时，靠这个开关把朗读推过去，
-     * 而不是停在 preparing 里干等。默认开。
-     */
-    var httpAudioWatchdog
-        get() = appCtx.getPrefBoolean(PreferKey.httpAudioWatchdog, true)
-        set(value) = appCtx.putPrefBoolean(PreferKey.httpAudioWatchdog, value)
-
     var pauseReadAloudWhilePhoneCalls
         get() = appCtx.getPrefBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, value)

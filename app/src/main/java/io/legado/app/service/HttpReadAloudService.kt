@@ -244,7 +244,6 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun startHttpAudioWatchdog() {
         httpAudioWatchdogJob?.cancel()
         httpAudioWatchdogJob = null
-        if (!AppConfig.httpAudioWatchdog) return
         markHttpAudioProgress()
         httpAudioRecoveries = 0
         httpAudioWatchdogJob = lifecycleScope.launch {
@@ -257,7 +256,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                     markHttpAudioProgress()
                     continue
                 }
-                if (!AppConfig.httpAudioWatchdog) continue
                 // 播放列表还空着，说明整章音频都还没合成回来，这段交给合成任务自己收尾
                 if (exoPlayer.mediaItemCount <= 0) continue
                 val state = exoPlayer.playbackState
@@ -349,6 +347,14 @@ class HttpReadAloudService : BaseReadAloudService(),
     override fun play() {
         pageChanged = false
         exoPlayer.stop()
+        // 诊断：把这次到底由哪个引擎出声念出来。
+        // 以后看日志一眼就能分清走的是云端（HttpReadAloudService + httpTTS 名称）
+        // 还是本地系统 TTS（那条会打 initTts engine:包名），不用再靠猜。
+        AppLog.putDebug(
+            "朗读引擎 route=engineType:${ReadAloud.speechRoute.engineType} " +
+                    "engineValue:${ReadAloud.speechRoute.engineValue} " +
+                    "httpTTS:${ReadAloud.httpTTS?.name ?: "-"}(id=${ReadAloud.httpTTS?.id ?: "-"})"
+        )
         if (!requestFocus()) return
         if (contentList.isEmpty()) {
             AppLog.putDebug("朗读列表为空")
