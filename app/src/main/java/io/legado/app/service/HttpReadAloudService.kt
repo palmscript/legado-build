@@ -97,7 +97,10 @@ import java.io.File
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.text.SimpleDateFormat
 import java.util.Collections
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1601,14 +1604,33 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (resumeBlockedReadAloudIfNeeded()) return
         super.resumeReadAloud()
         kotlin.runCatching {
-            if (pageChanged) {
+            // 只要播放列表是空的，play() 在列表上无事可做——以前就是这样：
+            // 上一次报错把列表清空了，点“继续朗读”只有按钮亮，没有声音。
+            if (pageChanged || exoPlayer.mediaItemCount == 0) {
                 play()
             } else {
+                // 上次报错时播放器可能被 stop() 过，状态是 IDLE：直接 play() 不会自己 prepare
+                if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                    exoPlayer.prepare()
+                }
                 exoPlayer.play()
                 postExoPlaybackPhase()
                 upPlayPos()
             }
         }
+    }
+
+    /** 清空并按当前进度重建播放列表（跳过坏段、恢复无声时都用这条）。 */
+    private fun rebuildPlayback() {
+        playIndexJob?.cancel()
+        downloadTask?.cancel()
+        exoPlayer.stop()
+        if (AppConfig.streamReadAloudAudio) {
+            downloadAndPlayAudiosStream()
+        } else {
+            downloadAndPlayAudios()
+        }
+        markHttpAudioProgress()
     }
 
     private fun upPlayPos() {
@@ -1733,11 +1755,29 @@ class HttpReadAloudService : BaseReadAloudService(),
         AppLog.put("朗读错误\n${contentList.getOrNull(nowSpeak).orEmpty()}", error)
         deleteCurrentSpeakFile()
         playErrorNo++
+        val errMsg = error.localizedMessage ?: "errorCode=${error.errorCode}"
+        dumpReadAloudError(errMsg, error)
         if (playErrorNo >= 5) {
-            toastOnUi("朗读连续5次错误, 最后一次错误代码(${error.localizedMessage})")
-            AppLog.put("朗读连续5次错误, 最后一次错误代码(${error.localizedMessage})", error)
-            postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_ERROR, message = error.localizedMessage ?: "")
-            pauseReadAloud()
+            // 连续五次都放不出来，说明这一段本身坏了（合成失败、文件不存在、格式不对）。
+            // 以前这里直接 pauseReadAloud()，退出前还把播放列表清空了，
+            // 用户点“继续朗读”只会去 play() 一个空列表——按钮亮着但永远没声。
+            // 现在改成跳过这一段往下走，并把计数清零，不再一坏就整本停住。
+            AppLog.put("朗读连续5次错误, 跳过本段($errMsg)", error)
+            dumpReadAloudError("连续5次错误，跳过本段", error)
+            playErrorNo = 0
+            if (nowSpeak + 1 in contentList.indices) {
+                toastOnUi("这一段放不出来，已跳过")
+                nowSpeak++
+                syncReadAloudPositionToCue()
+                postReadAloudPlaybackPhase(
+                    ReadAloudPlaybackState.PHASE_BUFFERING,
+                    message = "跳过无法播放的段落"
+                )
+                rebuildPlayback()
+            } else {
+                toastOnUi("本章最后一段放不出来，继续下一章")
+                updateNextPos()
+            }
         } else {
             postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_BUFFERING, message = "重试当前音频")
             retryCurrentCue()
@@ -1804,9 +1844,33 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (AppConfig.streamReadAloudAudio) {
             return
         }
-        val mediaItem = exoPlayer.currentMediaItem ?: return
-        val filePath = mediaItem.localConfiguration!!.uri.path!!
-        File(filePath).delete()
+        // 以前这里是 localConfiguration!! 再 uri.path!!：
+        // 当前项是流式/静默项时 localConfiguration 为空，直接抛 NPE，
+        // 而它是在 onPlayerError 里被调的，一抛就把后面的重试逻辑整段掐掉。
+        val filePath = exoPlayer.currentMediaItem
+            ?.localConfiguration
+            ?.uri
+            ?.path
+            ?: return
+        runCatching { File(filePath).delete() }
+            .onFailure { AppLog.putDebug("删坏音频失败: ${it.localizedMessage}") }
+    }
+
+    /**
+     * 把朗读错误落到单独的文件里。
+     * 只播报不落盘的错误，用户那边一点痕迹都留不下（全盲，界面又不显示），
+     * 之后取日志也带不上。这里同步追加，写完就 flush，不受日志开关与进程崩溃影响。
+     */
+    private fun dumpReadAloudError(message: String, throwable: Throwable? = null) {
+        runCatching {
+            val dir = File(cacheDir, "logs")
+            if (!dir.exists()) dir.mkdirs()
+            val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+            File(dir, "readaloud-error.txt").appendText(
+                "$stamp cue=$nowSpeak/${contentList.size} $message\n" +
+                        (throwable?.stackTraceToString()?.take(4000) ?: "") + "\n"
+            )
+        }
     }
 
     override fun aloudServicePendingIntent(actionStr: String): PendingIntent? {
