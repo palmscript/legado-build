@@ -11,6 +11,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -36,16 +38,29 @@ jobs:
           chmod +x gradlew ci-build.sh
           bash ci-build.sh 2>&1 | tee build.log
 
+      - name: Publish APK to Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          APK=$(ls app/build/outputs/apk/app/optimized/*.apk 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then echo "没找到 APK"; exit 1; fi
+          NAME=$(basename "$APK")
+          VER=$(echo "$NAME" | sed -E 's/^legado_app_(.+)_[0-9]+\.apk$/\1/')
+          TAG="build-$VER"
+          echo "APK=$NAME : VER=$VER : TAG=$TAG"
+          sha256sum "$APK" | tee "$APK.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$APK.sha256" --clobber
+          else
+            gh release create "$TAG" "$APK" "$APK.sha256" -t "$TAG" -n "自动构建 $VER"
+          fi
+
       - name: Upload build log on failure
         if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: build.log
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: legado-debug-apk
-          path: app/build/outputs/apk/**/*.apk
-          retention-days: 30
