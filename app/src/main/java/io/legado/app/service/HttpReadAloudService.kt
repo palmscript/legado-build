@@ -97,6 +97,7 @@ import java.io.File
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 在线朗读
@@ -160,6 +161,20 @@ class HttpReadAloudService : BaseReadAloudService(),
 
         /** 合成被屏幕阅读器打断时的尝试次数，最后一次仍失败才计入降级 */
         const val SYNTH_RETRY_TIMES = 3
+
+        /**
+         * 单句合成的等待上限。
+         *
+         * 正常一句一秒左右就出；45 秒是四十多倍余量。超过这个数就按这一句失败处理，
+         * 只影响这一句，不能把整段朗读拖在这里。
+         */
+        const val SYNTH_ONCE_TIMEOUT_MS = 45_000L
+
+        /** 合成期间看文件的间隔：20 毫秒，文件一写完就能被看到 */
+        const val SYNTH_FILE_POLL_MS = 20L
+
+        /** 播放前瞻批大小：一次连续合成几段再交给播放器，手里有存货才不会播完一段就断 */
+        const val READ_ALOUD_AHEAD_BATCH = 4
     }
     /**
      * 听感处理结果的目录。
@@ -256,17 +271,15 @@ class HttpReadAloudService : BaseReadAloudService(),
                     markHttpAudioProgress()
                     continue
                 }
-                // 播放列表空着、或播放器在 IDLE，说明音频还没合成回来。
-                // 起步那一小段是正常的，但不能把它当成“合成还活着”就永远跳过：
-                // 22:29:39 那次就是这样，列表一直没内容，看门狗一路 continue，
-                // 49 秒里一次都没接管，最后是用户自己按了停止。
-                // 所以这里给 20 秒的宽容期，过了就照常按挂起处理。
+                // 播放列表空着、或播放器在 IDLE，说明音频还没进列表。
+                // 合成这一侧已经改成“文件写完就算成”（20 毫秒一看，单句 45 秒封顶），
+                // 所以一段音频从请求到落盘正常在一秒量级；这里再给 8 秒，
+                // 八秒还没进列表就不该继续等——那是播放端的问题，不是合成慢。
                 val state = exoPlayer.playbackState
                 val idle = SystemClock.elapsedRealtime() - lastHttpAudioProgressAt
                 val waitingForAudio = exoPlayer.mediaItemCount <= 0 || state == Player.STATE_IDLE
                 if (waitingForAudio) {
-                    // 音频还没进列表，宽容期一到直接判挂起，不再叠加“本段该响多久”
-                    if (idle < 20_000L) continue
+                    if (idle < 8_000L) continue
                 } else {
                     if (exoPlayer.isPlaying) {
                         // 播放器确实在出声，就说明它是活的：刷新心跳并清掉接管计数
@@ -354,6 +367,9 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun play() {
         pageChanged = false
+        // 每一次朗读开始重置一次：文件层已经处理过 PCM 这件事，是这一整章的事实，
+        // 不能每合成一批就清一遍，否则跨批播放的那几段会被播放端再处理一层，声音变闷变破。
+        toneHandledInFile = false
         exoPlayer.stop()
         // 诊断：把这次到底由哪个引擎出声念出来。
         // 以后看日志一眼就能分清走的是云端（HttpReadAloudService + httpTTS 名称）
@@ -528,17 +544,28 @@ class HttpReadAloudService : BaseReadAloudService(),
                 ensureActive()
                 val httpTts = ReadAloud.httpTTS
                 val requests = buildCurrentAudioRequests(httpTts)
-                val chunkSize = maxSynthesisThreadCount(requests)
-                requests.chunked(chunkSize).forEach { chunk ->
+                val concurrency = maxSynthesisThreadCount(requests)
+                // 系统引擎一次只能合成一句，但“合成一句、放一句、播完再等下一句”就是句间必停：
+                // 播放列表里永远只有 0~1 段的存货，播放器一播完就得等下一段落盘。
+                // 这里把整章切小批连续合成，合成跑在播放前面半步；头一批仍然只做一段，
+                // 先把声音放出来，不让首句白等整批。
+                val aheadBatch = maxOf(concurrency, READ_ALOUD_AHEAD_BATCH)
+                var base = 0
+                while (base < requests.size) {
                     ensureActive()
-                    toneHandledInFile = false
-                    if (!prepareAudioRequests(chunk, pauseOnFailure = true)) return@execute
+                    val size = if (base == 0) concurrency else aheadBatch
+                    val end = minOf(base + size, requests.size)
+                    val batch = requests.subList(base, end)
+                    if (!prepareAudioRequests(batch, pauseOnFailure = base == 0)) return@execute
                     launch(Main) {
-                        chunk.forEach { request ->
+                        batch.forEach { request ->
                             val file = getSpeakFileAsMd5(request.fileName)
-                            exoPlayer.addMediaItem(mediaItemForRequest(request, Uri.fromFile(file)))
+                            exoPlayer.addMediaItem(
+                                mediaItemForRequest(request, Uri.fromFile(file))
+                            )
                         }
                     }
+                    base = end
                 }
                 preDownloadAudios(httpTts)
             }
@@ -1210,7 +1237,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         speakText: String,
         route: SpeechRoute
     ): Boolean {
-        val file = createSpeakFile(fileName)
+        val file = getSpeakFileAsMd5(fileName)
         if (file.exists() && file.length() > 0L) {
             if (ReadAloudWavTone.isUsable(file)) {
                 // 同版本内的重复句子直接复用，那批文件在生成时就处理过了
@@ -1227,6 +1254,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             noteSystemSynthesisFailure()
             return false
         }
+        // 先把这一句的请求记下来：以后卡住时，能分清是“根本没请求”还是“请求了没回来”。
+        // 只有文件名和字数，不带正文。
+        AppLog.putDebug("系统合成请求 cue=$fileName 字数=${speakText.length}")
         // 屏幕阅读器与我们共用同一个语音引擎服务，它一开口就会把写文件的任务踢掉。
         // 这不是引擎坏了，重试一两次通常就过；连着几次真失败才计入降级。
         var attempt = 0
@@ -1246,54 +1276,191 @@ class HttpReadAloudService : BaseReadAloudService(),
         return false
     }
 
+    private val synthSequence = AtomicInteger(0)
+
+    /**
+     * 合成一句到文件。
+     *
+     * 关键在“怎么算合成完了”。以前只看引擎的 onDone 回调：请求发出去、引擎其实已经把文件
+     * 写完了，回调却丢了，代码就只能在 await 上干等，最长挂到 120 秒；现场靠外层看门狗
+     * 二十秒强行掐掉重来，用户听到的就是“念着念着停二十秒”，而且越听越密。
+     *
+     * 现在改成双通道，谁先到算谁：
+     *   1 引擎回调 onDone，utteranceId 必须对得上——迟到的旧回调不许冒充这一句的完成；
+     *   2 文件本身写完——先写 `.part`，长度稳定、容器声明长度也对得上，才算完整，写完再改名。
+     * 文件是客观事实，回调只是通知。通知可以丢，事实不会。
+     */
     private suspend fun synthesizeOnce(
         tts: TextToSpeech,
         file: File,
         speakText: String,
         fileName: String
     ): Boolean {
-        return runCatching {
+        val part = partFileOf(file)
+        runCatching { if (part.exists()) part.delete() }
+        val startedAt = SystemClock.elapsedRealtime()
+        var callbackArrived = false
+        var callbackMs = -1L
+        var callbackResult = false
+        var errorText = ""
+        var fileReadyAt = -1L
+        val finished = CompletableDeferred<Boolean>()
+        try {
             if (!AppConfig.ttsFlowSys) {
                 tts.setSpeechRate((AppConfig.ttsSpeechRate + 5) / 10f)
             }
-            val utteranceId = "mixed_tts_$fileName"
-            val done = CompletableDeferred<Boolean>()
+            // utteranceId 每句唯一。复用一个引擎实例时，上一句迟到的回调会带着旧 id 回来，
+            // 以前不校验 id，等于让上一次的完成冒充这一次，播出去就是半截音频。
+            val utteranceId = "mixed_tts_${fileName}_${synthSequence.incrementAndGet()}"
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
 
-                override fun onDone(utteranceId: String?) {
-                    done.complete(true)
+                override fun onDone(completedId: String?) {
+                    if (completedId != utteranceId) return
+                    callbackArrived = true
+                    callbackMs = SystemClock.elapsedRealtime() - startedAt
+                    callbackResult = true
+                    finished.complete(true)
                 }
 
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    done.complete(false)
+                override fun onError(failedId: String?) {
+                    if (failedId != utteranceId) return
+                    callbackArrived = true
+                    callbackMs = SystemClock.elapsedRealtime() - startedAt
+                    errorText = "onError"
+                    finished.complete(false)
                 }
 
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    done.complete(false)
+                override fun onError(failedId: String?, errorCode: Int) {
+                    if (failedId != utteranceId) return
+                    callbackArrived = true
+                    callbackMs = SystemClock.elapsedRealtime() - startedAt
+                    errorText = "onError($errorCode)"
+                    finished.complete(false)
                 }
             })
             val params = Bundle()
-            if (tts.synthesizeToFile(speakText, params, file, utteranceId) == TextToSpeech.ERROR) {
+            if (tts.synthesizeToFile(speakText, params, part, utteranceId) == TextToSpeech.ERROR) {
                 ReadAloudToneDiagnostics.record("合成失败：语音库拒绝写入文件")
-                return@runCatching false
+                AppLog.putDebug("系统合成失败 cue=$fileName 原因=引擎拒绝写入")
+                runCatching { part.delete() }
+                return false
             }
-            // 回调完成还不够，文件得真的写完：头部声明长度对不上实际字节，就当作没合成成功
-            val synthesized = withTimeout(120_000L) { done.await() } &&
-                ReadAloudWavTone.isUsable(file)
-            if (synthesized) {
-                ReadAloudToneDiagnostics.record("合成成功：" + file.length() / 1024 + "KB")
-                // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
-                if (ReadAloudWavTone.applyInPlace(file, AppConfig.readAloudTonePreset)) {
-                    toneHandledInFile = true
+
+            // 两路同时等：回调来了就走，文件写完了也走，谁先到算谁
+            var lastLen = -1L
+            var stable = 0
+            while (!finished.isCompleted) {
+                if (SystemClock.elapsedRealtime() - startedAt >= SYNTH_ONCE_TIMEOUT_MS) break
+                val len = part.length()
+                if (len > 0L && len == lastLen) {
+                    stable++
+                } else {
+                    stable = 0
                 }
-                true
-            } else {
-                ReadAloudToneDiagnostics.record("合成失败：语音库没有产出完整音频")
-                false
+                lastLen = len
+                if (stable >= 3 && audioFileLooksComplete(part)) {
+                    fileReadyAt = SystemClock.elapsedRealtime() - startedAt
+                    break
+                }
+                delay(SYNTH_FILE_POLL_MS)
             }
+
+            val usable = ReadAloudWavTone.isUsable(part)
+            val callbackCompleted = finished.isCompleted && finished.getCompleted()
+            val ok = usable || (callbackCompleted && part.length() > 0L) || fileReadyAt >= 0L
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (!ok) {
+                val reason = when {
+                    errorText.isNotEmpty() -> errorText
+                    finished.isCompleted -> "回调说完成但没写出可用文件"
+                    else -> "超时无回调、文件也没写完"
+                }
+                AppLog.putDebug(
+                    "系统合成失败 cue=$fileName 原因=$reason 耗时=${elapsed}ms " +
+                        "回调=${if (callbackArrived) callbackMs else "未到"} " +
+                        "文件=${part.length()}字节"
+                )
+                ReadAloudToneDiagnostics.record("合成失败：$reason")
+                runCatching { part.delete() }
+                return false
+            }
+            ReadAloudToneDiagnostics.record("合成成功：" + part.length() / 1024 + "KB")
+            // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
+            if (ReadAloudWavTone.applyInPlace(part, AppConfig.readAloudTonePreset)) {
+                toneHandledInFile = true
+            }
+            AppLog.putDebug(
+                "系统合成完成 cue=$fileName 耗时=${elapsed}ms " +
+                    "来源=${if (callbackCompleted) "回调" else "文件"} " +
+                    "回调=${if (callbackArrived) callbackMs else "未到"} " +
+                    "大小=${part.length()}字节"
+            )
+            if (!commitSpeakPart(file, part)) {
+                AppLog.putDebug("系统合成落盘失败 cue=$fileName")
+                runCatching { part.delete() }
+                return false
+            }
+            return true
+        } catch (e: CancellationException) {
+            // 被外层取消（换章、按停）：让引擎把这一句也停下来，别留一个还在写盘的任务
+            runCatching { tts.stop() }
+            runCatching { part.delete() }
+            throw e
+        }
+    }
+
+    /**
+     * 合成中间名：写完才改名成正式缓存，播放侧永远只看得到完整文件。
+     *
+     * 中间名仍然是 .mp3 结尾（`xxx.part.mp3`）：有的语音引擎是看扩展名决定输出格式的，
+     * 把结尾换成 .part 会让它改输出 mp3，后面按 wav 解析就全乱。
+     */
+    private fun partFileOf(target: File): File {
+        val name = target.name
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        val partName = if (ext.isEmpty()) "$base.part" else "$base.part.$ext"
+        return File(target.parentFile, partName)
+    }
+
+    /**
+     * 判断合成出来的文件是不是“写完了”。
+     *
+     * RIFF 容器看头部声明的数据长度对不对得上实际字节，这正是“最后一帧落盘”的时刻；
+     * 不是 RIFF（个别引擎直接给 mp3）就只能靠调用方保证的长度稳定来认。
+     */
+    private fun audioFileLooksComplete(file: File): Boolean {
+        if (file.length() <= 0L) return false
+        if (ReadAloudWavTone.isUsable(file)) return true
+        return !isRiffContainer(file)
+    }
+
+    private fun isRiffContainer(file: File): Boolean {
+        return runCatching {
+            if (file.length() < 4L) return@runCatching false
+            val head = ByteArray(4)
+            java.io.RandomAccessFile(file, "r").use { it.readFully(head) }
+            String(head, Charsets.US_ASCII) == "RIFF"
         }.getOrDefault(false)
+    }
+
+    /** 把写完的中间名转成正式缓存；改名失败就复制，绝不留半截在正式名下 */
+    private fun commitSpeakPart(target: File, part: File): Boolean {
+        if (part.length() <= 0L) {
+            runCatching { part.delete() }
+            return false
+        }
+        target.parentFile?.mkdirs()
+        runCatching { if (target.exists()) target.delete() }
+        val committed = part.renameTo(target) ||
+            runCatching {
+                part.copyTo(target, overwrite = true)
+                true
+            }.getOrDefault(false)
+        runCatching { part.delete() }
+        return committed && target.length() > 0L
     }
 
     private fun resolveSystemTtsEngine(engineValue: String): String? {
