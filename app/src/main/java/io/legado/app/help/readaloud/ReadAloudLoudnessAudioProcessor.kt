@@ -70,7 +70,10 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         if (abs(currentGain - targetGain) > 0.01f) {
             rampSamplesRemaining = 1_600
         }
-        toneFilter.reset()
+        // 这里以前会 toneFilter.reset()：每次换句都清零滤波器历史，
+        // 换句后头几十毫秒低频还没“热身”，听感就是从原声慢慢长成澎湃——
+        // 句子短的时候几乎整句都没热身好，听着就是一阵一阵飘。
+        // 换句不该切断同一副滤波器的状态，只有真正的重配（onReset）才清。
     }
 
     override fun onReset() {
