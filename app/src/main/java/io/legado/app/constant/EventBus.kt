@@ -43,6 +43,9 @@ object EventBus {
     const val CONTENT_SELECT_MENU_CONFIG_CHANGED = "contentSelectMenuConfigChanged"
     const val UP_SEEK_BAR = "upSeekBar"
     const val READ_ALOUD_PLAY = "readAloudPlay"
+
+    /** 用户在阅读页自己翻页了：带 chapterIndex 与 chapterPosition，让朗读跟到新页起点 */
+    const val READ_ALOUD_USER_PAGE = "readAloudUserPage"
     const val READ_ALOUD_CONFIG_CHANGED = "readAloudConfigChanged"
     const val READ_ALOUD_CONFIG_SCOPE = "scope"
     const val READ_ALOUD_CONFIG_SCOPE_AUDIO = "audio"

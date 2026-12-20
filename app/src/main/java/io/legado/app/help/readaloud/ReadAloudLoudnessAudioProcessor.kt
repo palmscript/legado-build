@@ -22,6 +22,15 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     private var currentGain = 1f
     private var rampSamplesRemaining = 0
 
+    // 换句（flush）之后做一小段淡入：滤波器状态是跨句延续的，
+    // 上一句末尾的状态直接接下一句第一个采样，电平一突变就会“砰”一下。
+    // 十五毫秒足够盖住这个接缝，耳朵听不出来，但不会有爆音。
+    private var sampleRateHz = 48_000
+    private var fadeTotalSamples = 720
+    private var fadeStep = 1f / 720f
+    private var fadeRemaining = 0
+    private var fadeEnv = 1f
+
     fun setGain(gain: Float) {
         val next = gain.coerceIn(0.35f, 2.4f)
         if (abs(next - targetGain) < 0.01f) return
@@ -37,6 +46,9 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
+        sampleRateHz = inputAudioFormat.sampleRate
+        fadeTotalSamples = (inputAudioFormat.sampleRate / 1000 * 15).coerceAtLeast(60)
+        fadeStep = 1f / fadeTotalSamples.toFloat()
         toneFilter.configure(inputAudioFormat.sampleRate)
         return inputAudioFormat
     }
@@ -51,7 +63,13 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
             val sample = ((hi shl 8) or lo).toShort().toInt()
             val input = sample / 32768f
             val toned = toneFilter.process(input)
-            val normalized = toned * nextGain()
+            var env = 1f
+            if (fadeRemaining > 0) {
+                env = fadeEnv
+                fadeEnv += fadeStep
+                fadeRemaining--
+            }
+            val normalized = toned * nextGain() * env
             val shaped = softLimit(normalized)
             val out = (shaped * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             output.put((out and 0xFF).toByte())
@@ -70,6 +88,8 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         if (abs(currentGain - targetGain) > 0.01f) {
             rampSamplesRemaining = 1_600
         }
+        fadeRemaining = fadeTotalSamples
+        fadeEnv = 0f
         // 这里以前会 toneFilter.reset()：每次换句都清零滤波器历史，
         // 换句后头几十毫秒低频还没“热身”，听感就是从原声慢慢长成澎湃——
         // 句子短的时候几乎整句都没热身好，听着就是一阵一阵飘。
@@ -80,6 +100,8 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
         targetGain = 1f
         currentGain = 1f
         rampSamplesRemaining = 0
+        fadeRemaining = 0
+        fadeEnv = 1f
         toneFilter.reset()
     }
 

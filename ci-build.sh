@@ -74,7 +74,16 @@ echo "sdk.dir=$SDK_DIR" > local.properties
 # ---------- 构建 ----------
 log "开始构建 optimized APK（同包名同证书可覆盖升级，关闭 debuggable 以启用 AOT 编译）"
 chmod +x gradlew
+# 版本号必须每次唯一，否则系统把两个包当同一版本，安装器就弹“卸载后安装”，一卸载数据全没。
+# 以前 versionName 只到小时（yy.MMddHH），一小时内出两版必撞；
+# versionCode 取“10000 + git 提交数”，而 CI 是浅克隆，rev-list 只数得到 1，于是永远 10001。
+# 改为按时间算：versionName 到分钟，versionCode 用 2026-01-01 起的分钟数（单调递增，远小于上限）。
+VERSION_NAME="3.$(date +%y.%m%d%H%M)"
+VERSION_CODE=$(( 1000000 + ( $(date +%s) - $(date -u -d '2026-01-01 00:00:00' +%s) ) / 60 ))
+log "版本号 versionName=$VERSION_NAME versionCode=$VERSION_CODE"
 ./gradlew :app:assembleOptimized --no-daemon --stacktrace \
+  -PVERSION_NAME="$VERSION_NAME" \
+  -PVERSION_CODE="$VERSION_CODE" \
   -x lintVitalAppOptimized \
   -x lintVitalAnalyzeAppOptimized \
   -x lintVitalReportAppOptimized \

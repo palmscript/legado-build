@@ -337,6 +337,16 @@ abstract class BaseReadAloudService : BaseService(),
             val startPos = it.getInt("startPos")
             newReadAloud(play, pageIndex, startPos)
         }
+        observeEvent<Bundle>(EventBus.READ_ALOUD_USER_PAGE) { bundle ->
+            if (!isRun) return@observeEvent
+            val chapterIndex = bundle.getInt("chapterIndex", -1)
+            val chapterPosition = bundle.getInt("chapterPosition", -1)
+            if (chapterIndex < 0 || chapterPosition < 0) return@observeEvent
+            // 只认同一章。翻页本来就在章内移动；跨章由章节切换那套逻辑负责，这里不越界。
+            if (chapterIndex != ReadBook.durChapterIndex) return@observeEvent
+            // 起播位置就用上游算出来的新页首字符，不另算间距、不按段数换算。
+            moveToCue(-1, chapterPosition, chapterIndex, play = !pause)
+        }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
                 EventBus.READ_ALOUD_CONFIG_SCOPE_AUDIO -> {

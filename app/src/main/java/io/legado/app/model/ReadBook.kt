@@ -148,6 +148,23 @@ object ReadBook : CoroutineScope by MainScope() {
             System.currentTimeMillis() + READ_ALOUD_USER_NAVIGATION_LOCK_MS
     }
 
+    /**
+     * 用户自己翻了一页：告诉朗读跟到这一页的起点。
+     *
+     * 粒度严格照上游的翻页结果：durChapterPos 就是 getNextPageLength/getPrevPageLength 算出来的
+     * 新页首字符位置，同一章内移动；只有翻到章末那一页时上游本身返回 false，这里也就不会触发。
+     * 所以不会出现“翻一下跳一章”。朗读内部自己调的翻页（fromReadAloud=true）不通知，避免自激。
+     */
+    private fun notifyReadAloudUserPageTurn(fromReadAloud: Boolean) {
+        if (fromReadAloud) return
+        if (!BaseReadAloudService.isRun) return
+        val bundle = android.os.Bundle().apply {
+            putInt("chapterIndex", durChapterIndex)
+            putInt("chapterPosition", durChapterPos)
+        }
+        postEvent(EventBus.READ_ALOUD_USER_PAGE, bundle)
+    }
+
     fun isReadAloudUserNavigationActive(): Boolean {
         return BaseReadAloudService.isRun &&
                 System.currentTimeMillis() < readAloudUserNavigationUntil
@@ -504,6 +521,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     callBack?.upContent()
                 }
                 saveRead(true)
+                notifyReadAloudUserPageTurn(fromReadAloud)
             }
         }
         return hasNextPage
@@ -521,6 +539,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     callBack?.upContent()
                 }
                 saveRead(true)
+                notifyReadAloudUserPageTurn(fromReadAloud)
             }
         }
         return hasPrevPage
@@ -676,12 +695,23 @@ object ReadBook : CoroutineScope by MainScope() {
         saveRead(true)
     }
 
-    fun setPageIndex(index: Int, fromReadAloud: Boolean = false) {
+    fun setPageIndex(
+        index: Int,
+        fromReadAloud: Boolean = false,
+        fromUserPageTurn: Boolean = false
+    ) {
         markReadAloudUserNavigation(fromReadAloud)
         recycleRecorders(durPageIndex, index)
         durChapterPos = curTextChapter?.getReadLength(index) ?: index
         saveRead(true)
         curPageChanged(pageChanged = true, fromReadAloud = fromReadAloud)
+        // 真正的手势翻页走的是这里（TextPageFactory.moveToNext/moveToPrev → setPageIndex），
+        // 不是 moveToNextPage。位置就是上游按 getReadLength(index) 算出的新页首字符，
+        // 原样交给朗读，不另算间距、不按段数换算。
+        // 只有翻页动作显式标了 fromUserPageTurn；布局初始化、恢复位置、选择态翻页都不标，不会误触发。
+        if (fromUserPageTurn && !fromReadAloud) {
+            notifyReadAloudUserPageTurn(false)
+        }
     }
 
     fun recycleRecorders(beforeIndex: Int, afterIndex: Int) {

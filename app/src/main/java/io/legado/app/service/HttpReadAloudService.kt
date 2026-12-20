@@ -165,6 +165,16 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 这样缓存全部有效，也不会出现“同一句里一半处理过、一半是原声”。
      */
 
+    /**
+     * 正在现场合成、还没落盘的段。
+     *
+     * 看门狗以前只会看“多久没出声”，八秒一到就接管；可如果这一句本来就在合成，
+     * 八秒只是它还没写完，接管反而把队列打乱，听着就是隔一阵顿一下、又自己恢复。
+     * 有这个集合，看门狗就知道“等的是合成，不是播放端坏了”，不用靠猜时间。
+     */
+    private val synthesizingCues =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Int, Boolean>())
+
     /** 语速倍速档位：0 档=1.0 倍，每档加 0.5，最高 3.0 */
     private fun readAloudSpeedFactor(): Float =
         1.0f + 0.5f * AppConfig.readAloudSpeedBoost.coerceIn(0, 4)
@@ -294,6 +304,13 @@ class HttpReadAloudService : BaseReadAloudService(),
                 val waitingForAudio = exoPlayer.mediaItemCount <= 0 || state == Player.STATE_IDLE
                 if (waitingForAudio) {
                     if (idle < 8_000L) continue
+                    // 这一段（或紧接着的下一段）还在合成。八秒对合成来说不说明什么，
+                    // 单句上限本来就是四十五秒；这里给到三十秒，只在真正没进展时才接管。
+                    if (idle < 30_000L &&
+                        (synthesizingCues.contains(nowSpeak) || synthesizingCues.contains(nowSpeak + 1))
+                    ) {
+                        continue
+                    }
                 } else {
                     if (exoPlayer.isPlaying) {
                         // 播放器确实在出声，就说明它是活的：刷新心跳并清掉接管计数
@@ -310,7 +327,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 httpAudioRecoveries++
                 AppLog.put(
                     "云端朗读挂起 ${idle}ms，第 ${httpAudioRecoveries} 次接管，" +
-                            "播放状态 $state，当前第 ${nowSpeak} 段"
+                            "播放状态 $state，当前第 ${nowSpeak} 段，" +
+                            "在合成 ${synthesizingCues.size} 段"
                 )
                 markHttpAudioProgress()
                 postReadAloudPlaybackPhase(
@@ -760,7 +778,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             learnSpeakerLoudness(request)
             return true
         }
-        return runCatching {
+        synthesizingCues.add(request.index)
+        return try {
+            runCatching {
             val result = synthesizeRequestWithFallback(request)
             if (!result.success) {
                 result.error?.let { throw it }
@@ -769,10 +789,13 @@ class HttpReadAloudService : BaseReadAloudService(),
                 learnSpeakerLoudness(request)
             }
             true
-        }.getOrElse { throwable ->
-            if (throwable is CancellationException) throw throwable
-            if (pauseOnFailure) pauseReadAloud()
-            false
+            }.getOrElse { throwable ->
+                if (throwable is CancellationException) throw throwable
+                if (pauseOnFailure) pauseReadAloud()
+                false
+            }
+        } finally {
+            synthesizingCues.remove(request.index)
         }
     }
 

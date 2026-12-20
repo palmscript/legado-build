@@ -80,7 +80,7 @@ class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource
                 if (pageIndex < 0 || currentChapter?.isLastIndexCurrent(pageIndex) == true) {
                     return@with false
                 }
-                ReadBook.setPageIndex(pageIndex.plus(1))
+                ReadBook.setPageIndex(pageIndex.plus(1), fromUserPageTurn = true)
             }
             if (upContent) upContent(resetPageOffset = false)
             true
@@ -106,7 +106,7 @@ class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource
                 if (currentChapter == null) {
                     return@with false
                 }
-                ReadBook.setPageIndex(pageIndex.minus(1))
+                ReadBook.setPageIndex(pageIndex.minus(1), fromUserPageTurn = true)
             }
             if (upContent) upContent(resetPageOffset = false)
             true
@@ -164,7 +164,7 @@ class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource
         val currentStart = spreadStartIndex(pageIndex)
         val targetStart = currentStart + spreadOffset * 2
         if (targetStart in 0 until chapter.pageSize) {
-            ReadBook.setPageIndex(targetStart)
+            ReadBook.setPageIndex(targetStart, fromUserPageTurn = true)
             if (upContent) upContent(resetPageOffset = false)
             return@with true
         }
@@ -179,7 +179,7 @@ class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource
                 .coerceAtMost(next.lastIndex.coerceAtLeast(0))
             if (!ReadBook.moveToNextChapter(false, upContentInPlace = false)) return@with false
             if (nextStart > 0) {
-                ReadBook.setPageIndex(nextStart)
+                ReadBook.setPageIndex(nextStart, fromUserPageTurn = true)
             }
             if (upContent) upContent(resetPageOffset = false)
             return@with true
@@ -191,7 +191,7 @@ class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource
         }
         val prevStart = previousChapterSpreadStart(prev, targetStart)
         if (!ReadBook.moveToPrevChapter(false, toLast = false, upContentInPlace = false)) return@with false
-        ReadBook.setPageIndex(prevStart)
+        ReadBook.setPageIndex(prevStart, fromUserPageTurn = true)
         if (upContent) upContent(resetPageOffset = false)
         true
     }
