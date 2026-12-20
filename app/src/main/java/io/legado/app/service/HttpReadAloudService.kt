@@ -158,12 +158,11 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 播放端只在这张表里查本段，查不到就自己补，谁也不会替别人作证。
      */
     /**
-     * 听感只认文件，不认内存。
+     * 听感只有一个来源：播放端的实时处理。
      *
-     * 一段音频的听感，要么在写盘前就处理进 PCM（系统引擎这条路），要么整次都交给播放端补；
-     * 绝不允许同一段里一半文件层一半播放端——那正是听着一会儿澎湃、一会儿原样的来源。
-     * 为了记住“这个文件是哪个档位处理的”，在缓存目录里放一个同名 .toneok 小标记：
-     * 有标记且档位一致才复用，没有标记的老缓存一律作废重做。
+     * v1.1.53 起，落盘音频一律是引擎原声，文件层不再改一个采样；
+     * 八段低频与发言人响度都由播放端做，整次朗读一个档位、一副滤波器状态。
+     * 这样缓存全部有效，也不会出现“同一句里一半处理过、一半是原声”。
      */
 
     /** 语速倍速档位：0 档=1.0 倍，每档加 0.5，最高 3.0 */
@@ -529,13 +528,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun applySpeakerVolume(cueIndex: Int = nowSpeak) {
         exoPlayer.volume = 1f
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
-        // 听感只走一条路，而且整次朗读从头到尾走同一条。
-        // 系统引擎合成的音频，在写盘前就把八段处理进 PCM 了，播放端一律放原样；
-        // 云端 HTTP 音频没法预先处理，才由播放端补这一层。
-        // 判定按“这次朗读的来源”固定，不按段、不按批——播放途中任何一次参数变化，
-        // 落到耳朵里就是“同一句念到一半突然变了”。
-        val tone = if (ReadAloud.httpTTS == null) "original" else AppConfig.readAloudTonePreset
-        loudnessAudioProcessor.setTone(tone)
+        // 听感只走播放端这一条路，整次朗读从头到尾同一个档位。
+        // 落盘的音频一律保持原声（文件层不再处理），所以这里永远用当前设定档，
+        // 不按段判断、不按来源判断——播放途中没有第二次判定，就没有“念到一半变了”。
+        loudnessAudioProcessor.setTone(AppConfig.readAloudTonePreset)
         val speed = readAloudSpeedFactor()
         if (speed != appliedSpeed) {
             appliedSpeed = speed
@@ -758,17 +754,11 @@ class HttpReadAloudService : BaseReadAloudService(),
             return true
         }
         if (hasSpeakFile(request.fileName)) {
-            val cached = getSpeakFileAsMd5(request.fileName)
-            if (toneMarkMatches(cached)) {
-                learnSpeakerLoudness(request)
-                return true
-            }
-            // 没有标记，就是旧版本留下的缓存——那段文件到底处理过没有，从音频本身看不出来，
-            // 混着播就是一会儿澎湃一会儿原样；档位换过也一样对不上。
-            // 一律作废重合成：让这一段按当前档位、同一个算法、只处理一次。
-            AppLog.putDebug("听感重做 cue=${request.fileName} 原因=缓存没有听感标记或档位已变")
-            runCatching { cached.delete() }
-            runCatching { toneMarkFile(cached).delete() }
+            // 缓存直接复用。v1.1.52 曾把没有听感标记的老缓存全部作废重合成，
+            // 结果每章几十句都要现场合成，播放器等不到音频，卡二十秒的老毛病当场回来。
+            // 听感一致性交给播放端统一处理，缓存一个字节都不动。
+            learnSpeakerLoudness(request)
+            return true
         }
         return runCatching {
             val result = synthesizeRequestWithFallback(request)
@@ -1263,8 +1253,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     ): Boolean {
         val file = getSpeakFileAsMd5(fileName)
         if (file.exists() && file.length() > 0L) {
-            if (ReadAloudWavTone.isUsable(file) && toneMarkMatches(file)) {
-                // 重复的句子直接复用：前提是这份文件带着本档位的听感标记
+            if (ReadAloudWavTone.isUsable(file)) {
+                // 重复的句子直接复用（文件保持原声，听感由播放端统一补）
                 ReadAloudToneDiagnostics.record("缓存复用：${AppConfig.readAloudTonePreset} 这句没有重新合成")
                 return true
             }
@@ -1410,8 +1400,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 return false
             }
             ReadAloudToneDiagnostics.record("合成成功：" + part.length() / 1024 + "KB")
-            // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
-            val toneApplied = ReadAloudWavTone.applyInPlace(part, AppConfig.readAloudTonePreset)
+            // 文件层不再动 PCM：听感只在播放端做，整次朗读一条路径、一个档位。
             AppLog.putDebug(
                 "系统合成完成 cue=$fileName 耗时=${elapsed}ms " +
                     "来源=${if (callbackCompleted) "回调" else "文件"} " +
@@ -1422,12 +1411,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                 AppLog.putDebug("系统合成落盘失败 cue=$fileName")
                 runCatching { part.delete() }
                 return false
-            }
-            // 不管处理成没成，都盖上本档位标记：处理没成的段由播放端整次补层，
-            // 但绝不再让同一段里两种来源混着来。
-            writeToneMark(file)
-            if (!toneApplied) {
-                AppLog.putDebug("听感未写入文件 cue=$fileName 原因=非 RIFF 或处理未成功，这一段走播放端补层")
             }
             return true
         } catch (e: CancellationException) {
@@ -1488,18 +1471,6 @@ class HttpReadAloudService : BaseReadAloudService(),
             }.getOrDefault(false)
         runCatching { part.delete() }
         return committed && target.length() > 0L
-    }
-
-    private fun toneMarkFile(target: File): File = File(target.parentFile, target.name + ".toneok")
-
-    private fun toneMarkMatches(target: File): Boolean {
-        val mark = toneMarkFile(target)
-        if (!mark.exists()) return false
-        return runCatching { mark.readText().trim() }.getOrNull() == AppConfig.readAloudTonePreset
-    }
-
-    private fun writeToneMark(target: File) {
-        runCatching { toneMarkFile(target).writeText(AppConfig.readAloudTonePreset) }
     }
 
     private fun resolveSystemTtsEngine(engineValue: String): String? {
