@@ -97,6 +97,8 @@ import java.io.File
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -148,8 +150,19 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var appliedSpeed = 1f
 
     /** 本批音频的听感已经在文件层做过，播放端不再重复施加同一曲线 */
+    /**
+     * 哪几段音频文件在生成时做过听感处理，按段记。
+     *
+     * 以前是一个全局布尔：一旦为真，后面某一段处理失败也会被当成“处理过了”，
+     * 播放端就不再补那一层，于是一会儿是文件层做过的澎湃低音、一会儿是原声，听着飘。
+     * 播放端只在这张表里查本段，查不到就自己补，谁也不会替别人作证。
+     */
+    private val toneProcessedCues =
+        Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+
+    /** 本次合成有没有完成文件层听感处理。系统引擎合成是串行的，这一句读完立刻用 */
     @Volatile
-    private var toneHandledInFile = false
+    private var lastToneApplied = false
 
     /** 语速倍速档位：0 档=1.0 倍，每档加 0.5，最高 3.0 */
     private fun readAloudSpeedFactor(): Float =
@@ -367,9 +380,10 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun play() {
         pageChanged = false
-        // 每一次朗读开始重置一次：文件层已经处理过 PCM 这件事，是这一整章的事实，
-        // 不能每合成一批就清一遍，否则跨批播放的那几段会被播放端再处理一层，声音变闷变破。
-        toneHandledInFile = false
+        // 每一次朗读开始重置一次。
+        // 注意这只是“这张表从头记”，不是“所有段都没处理过”：
+        // 每一段处理成功之后会单独记在 toneProcessedCues 里，播到哪段查哪段。
+        toneProcessedCues.clear()
         exoPlayer.stop()
         // 诊断：把这次到底由哪个引擎出声念出来。
         // 以后看日志一眼就能分清走的是云端（HttpReadAloudService + httpTTS 名称）
@@ -517,9 +531,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun applySpeakerVolume(cueIndex: Int = nowSpeak) {
         exoPlayer.volume = 1f
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
-        // 听感与频段只作用在一层：系统语音增强时文件层已经处理过 wav，
-        // 播放端再来一遍就是叠两次，低频被压两遍、谐波加两层，听起来更闷更破。
-        val tone = if (toneHandledInFile || ReadAloud.httpTTS == null) {
+        // 听感与频段只作用在一层：这一段文件在生成时已经处理过，播放端就放原样；
+        // 没处理过（HTTP 音频、或那一拍处理失败）就由播放端补这一层。
+        // 判断必须按段来，不能按整章或整批，否则失败的段会被邻居的“已处理”覆盖成原声。
+        val tone = if (toneProcessedCues.contains(cueIndex)) {
             "original"
         } else {
             AppConfig.readAloudTonePreset
@@ -747,6 +762,11 @@ class HttpReadAloudService : BaseReadAloudService(),
             return true
         }
         if (hasSpeakFile(request.fileName)) {
+            // 缓存里这一段的文件当年就在生成时处理过，算它处理过；
+            // 万一那一次没处理成，播放端补上也就是多一层，不会跳到原声。
+            if (request.usesSystemSynthesis()) {
+                toneProcessedCues.add(request.index)
+            }
             learnSpeakerLoudness(request)
             return true
         }
@@ -756,6 +776,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                 result.error?.let { throw it }
                 createSilentSound(request.fileName)
             } else {
+                // 这一段在文件层处理成功才记在自己名下；没成功的不记，
+                // 播到它时由播放端补那层听感。按段记账，不拿全局开关代替。
+                if (request.usesSystemSynthesis() && lastToneApplied) {
+                    toneProcessedCues.add(request.index)
+                }
                 learnSpeakerLoudness(request)
             }
             true
@@ -840,6 +865,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun SpeakAudioRequest.synthesisThreadCount(): Int {
         if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) return 1
         return httpTts.synthesisThreadCount.coerceIn(1, 8)
+    }
+
+    private fun SpeakAudioRequest.usesSystemSynthesis(): Boolean {
+        return route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null
     }
 
     private fun SpeakAudioRequest.engineLimitKey(): String {
@@ -1241,7 +1270,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (file.exists() && file.length() > 0L) {
             if (ReadAloudWavTone.isUsable(file)) {
                 // 同版本内的重复句子直接复用，那批文件在生成时就处理过了
-                toneHandledInFile = true
+                lastToneApplied = true
                 ReadAloudToneDiagnostics.record("缓存复用：${AppConfig.readAloudTonePreset} 这句没有重新合成")
                 return true
             }
@@ -1388,8 +1417,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             ReadAloudToneDiagnostics.record("合成成功：" + part.length() / 1024 + "KB")
             // 文件层直接处理 PCM：不依赖播放端的音频处理器是否被绕过
+            lastToneApplied = false
             if (ReadAloudWavTone.applyInPlace(part, AppConfig.readAloudTonePreset)) {
-                toneHandledInFile = true
+                lastToneApplied = true
             }
             AppLog.putDebug(
                 "系统合成完成 cue=$fileName 耗时=${elapsed}ms " +
