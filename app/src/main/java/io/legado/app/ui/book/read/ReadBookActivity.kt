@@ -6161,10 +6161,10 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         observeEvent<Int>(EventBus.ALOUD_STATE) {
             val shouldOpenPendingPanel = pendingReadAloudPlayerOpen && it == Status.PLAY
-            readAloudPlayerPanel.onAloudState(it, autoExpand = !shouldOpenPendingPanel)
+            readAloudPlayerPanel.onAloudState(it, autoExpand = true)
             if (shouldOpenPendingPanel) {
+                // 点了朗读之后只落一条收起胶囊，不再弹全屏面板遮住正文
                 pendingReadAloudPlayerOpen = false
-                readAloudPlayerPanel.openFromBottom(force = true)
             } else if (it == Status.STOP) {
                 pendingReadAloudPlayerOpen = false
             }
@@ -6202,7 +6202,6 @@ class ReadBookActivity : BaseReadBookActivity(),
                 it.bookUrl == ReadBook.book?.bookUrl
             ) {
                 pendingReadAloudPlayerOpen = false
-                readAloudPlayerPanel.openFromBottom(force = true)
             }
         }
         observeEvent<ReadAloudProgressState>(EventBus.READ_ALOUD_PROGRESS) { progress ->
