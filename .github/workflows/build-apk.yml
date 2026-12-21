@@ -57,10 +57,13 @@ jobs:
             gh release create "$TAG" "$APK" "$APK.sha256" -t "$TAG" -n "自动构建 $VER"
           fi
 
-      - name: Upload build log on failure
+      # artifact 配额早就满了，日志改用 Release 归档，失败时也能拿到真正的报错行
+      - name: Publish build log on failure
         if: failure()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="log-${{ github.run_id }}"
+          gh release create "$TAG" build.log -t "$TAG" -n "构建日志 ${{ github.sha }}" \
+            || gh release upload "$TAG" build.log --clobber
