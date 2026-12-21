@@ -6215,19 +6215,20 @@ class ReadBookActivity : BaseReadBookActivity(),
                 applyDirectReadAloudProgress(progress)
                 return@observeEvent
             }
-            if (BaseReadAloudService.isPlay() &&
-                !ReadBook.isReadAloudUserNavigationActive() &&
-                isCurrentReadAloudProgress(progress)
-            ) {
+            // 朗读进度只管页面内的“读到哪一句”高亮，绝不改写阅读位置、绝不自动翻页。
+            //
+            // 以前这里一进来就 ReadBook.durChapterPos = chapterStart，位置一变就 upContent()
+            // 重绘：用户自己翻过去，1.5 秒保护期一过，下一条进度事件就把页面拽回朗读所在页。
+            // 读屏开着时看不见位移，只表现为“翻页一点动静都没有”。
+            // 现在只有“朗读位置正好落在用户当前这一页里”才更新高亮，其余一律不动。
+            if (BaseReadAloudService.isPlay() && isCurrentReadAloudProgress(progress)) {
                 ReadBook.curTextChapter?.let { textChapter ->
-                    val previousPageIndex = ReadBook.durPageIndex
-                    ReadBook.durChapterPos = chapterStart
                     val pageIndex = ReadBook.durPageIndex
-                    val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
-                    textChapter.getPage(pageIndex)?.upPageAloudSpan(aloudSpanStart)
-                    if (pageIndex != previousPageIndex) {
-                        upContent()
-                    } else {
+                    val page = textChapter.getPage(pageIndex) ?: return@let
+                    val pageStart = textChapter.getReadLength(pageIndex)
+                    val aloudSpanStart = chapterStart - pageStart
+                    if (aloudSpanStart in 0 until page.text.length) {
+                        page.upPageAloudSpan(aloudSpanStart)
                         readView.curPage.invalidateContentView()
                     }
                 }
