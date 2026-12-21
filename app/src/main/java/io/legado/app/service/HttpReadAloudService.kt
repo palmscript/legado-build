@@ -200,6 +200,18 @@ class HttpReadAloudService : BaseReadAloudService(),
         /** 合成期间看文件的间隔：20 毫秒，文件一写完就能被看到 */
         const val SYNTH_FILE_POLL_MS = 20L
 
+        /**
+         * 能被当作“合成完成”的最小音频体积。
+         * 引擎（尤其云引擎）会先把文件建出来、只写几十字节的头就停在那里，
+         * 我们的“文件写完”判定在 60 毫秒内就把它认成成品，拿去播就是
+         * UnrecognizedInputFormatException: Source error，再连错五次跳过。
+         * 8k/16bit 单声道一秒约 16KB，最短一句话也远大于 2KB；静默占位是 2160 字节，刚好在上面。
+         */
+        const val MIN_AUDIO_BYTES = 2048L
+
+        /** 文件超过这么久一个字节都不长，就当它不会长了，早点失败去走静默占位 */
+        const val SYNTH_STAGNANT_TIMEOUT_MS = 3_000L
+
         /** 播放前瞻批大小：一次连续合成几段再交给播放器，手里有存货才不会播完一段就断 */
         const val READ_ALOUD_AHEAD_BATCH = 4
     }
@@ -1413,15 +1425,25 @@ class HttpReadAloudService : BaseReadAloudService(),
             // 两路同时等：回调来了就走，文件写完了也走，谁先到算谁
             var lastLen = -1L
             var stable = 0
+            var stagnantMs = 0L
+            var stagnantGiveUp = false
             while (!finished.isCompleted) {
                 if (SystemClock.elapsedRealtime() - startedAt >= SYNTH_ONCE_TIMEOUT_MS) break
                 val len = part.length()
                 if (len > 0L && len == lastLen) {
                     stable++
+                    stagnantMs += SYNTH_FILE_POLL_MS
                 } else {
                     stable = 0
+                    stagnantMs = 0L
                 }
                 lastLen = len
+                // 建了文件却一直不长：不是“还在写”，是引擎把这一句丢了。
+                // 以前会在这儿耗满 45 秒，加上重试三次就是一分多钟的静默。
+                if (stagnantMs >= SYNTH_STAGNANT_TIMEOUT_MS) {
+                    stagnantGiveUp = true
+                    break
+                }
                 if (stable >= 3 && audioFileLooksComplete(part)) {
                     fileReadyAt = SystemClock.elapsedRealtime() - startedAt
                     break
@@ -1431,12 +1453,17 @@ class HttpReadAloudService : BaseReadAloudService(),
 
             val usable = ReadAloudWavTone.isUsable(part)
             val callbackCompleted = finished.isCompleted && finished.getCompleted()
-            val ok = usable || (callbackCompleted && part.length() > 0L) || fileReadyAt >= 0L
+            // 体积门槛对三条路都成立：回调说完成、文件稳定、容器自洽，
+            // 只要文件本身小得不像音频，就不许拿去播。44 字节的空壳就是从这里混进去的。
+            val bigEnough = part.length() >= MIN_AUDIO_BYTES
+            val ok = bigEnough && (usable || callbackCompleted || fileReadyAt >= 0L)
             val elapsed = SystemClock.elapsedRealtime() - startedAt
             if (!ok) {
                 val reason = when {
                     errorText.isNotEmpty() -> errorText
+                    stagnantGiveUp -> "文件建了但3秒没有增长（引擎丢了这一句）"
                     finished.isCompleted -> "回调说完成但没写出可用文件"
+                    part.length() < MIN_AUDIO_BYTES -> "文件只有${part.length()}字节，不可能是音频"
                     else -> "超时无回调、文件也没写完"
                 }
                 AppLog.putDebug(
@@ -1491,8 +1518,11 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 不是 RIFF（个别引擎直接给 mp3）就只能靠调用方保证的长度稳定来认。
      */
     private fun audioFileLooksComplete(file: File): Boolean {
-        if (file.length() <= 0L) return false
+        val len = file.length()
+        // 体积先过门槛：几十字节的东西不可能是音频，无论它是什么容器
+        if (len < MIN_AUDIO_BYTES) return false
         if (ReadAloudWavTone.isUsable(file)) return true
+        // 声明自己是 RIFF、但数据没写全：继续等
         return !isRiffContainer(file)
     }
 
