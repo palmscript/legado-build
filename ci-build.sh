@@ -88,10 +88,10 @@ log "版本号 versionName=$VERSION_NAME versionCode=$VERSION_CODE"
   -x lintVitalAnalyzeAppOptimized \
   -x lintVitalReportAppOptimized \
   -Pabi=arm64-v8a \
-  -PRELEASE_STORE_FILE="$PWD/app/ci-debug.keystore" \
-  -PRELEASE_STORE_PASSWORD=legado-ci-debug \
-  -PRELEASE_KEY_ALIAS=legado-ci-debug \
-  -PRELEASE_KEY_PASSWORD=legado-ci-debug
+  -PRELEASE_STORE_FILE="${LEGADO_STORE_FILE:-$PWD/app/ci-debug.keystore}" \
+  -PRELEASE_STORE_PASSWORD="${LEGADO_STORE_PASSWORD:?缺少 LEGADO_STORE_PASSWORD}" \
+  -PRELEASE_KEY_ALIAS="${LEGADO_KEY_ALIAS:?缺少 LEGADO_KEY_ALIAS}" \
+  -PRELEASE_KEY_PASSWORD="${LEGADO_KEY_PASSWORD:?缺少 LEGADO_KEY_PASSWORD}"
 
 log "构建产物"
 find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \;

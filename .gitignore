@@ -6,3 +6,9 @@ local.properties
 .idea/
 
 .kotlin/
+
+# 签名私钥与口令一律不进仓库
+*.keystore
+*.jks
+*.p12
+*.pem

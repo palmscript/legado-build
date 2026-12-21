@@ -32,11 +32,28 @@ jobs:
           restore-keys: |
             legado-${{ runner.os }}-
 
+      - name: Restore signing key from secret
+        env:
+          CI_KEYSTORE_B64: ${{ secrets.CI_KEYSTORE_B64 }}
+        run: |
+          set -e
+          if [ -z "$CI_KEYSTORE_B64" ]; then echo "缺少 CI_KEYSTORE_B64 secret，拒绝用无签名产物"; exit 1; fi
+          mkdir -p app
+          printf '%s' "$CI_KEYSTORE_B64" | base64 -d > app/ci-debug.keystore
+
       - name: Build debug APK
+        env:
+          LEGADO_STORE_PASSWORD: ${{ secrets.CI_STORE_PASSWORD }}
+          LEGADO_KEY_ALIAS: ${{ secrets.CI_KEY_ALIAS }}
+          LEGADO_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
         run: |
           set -o pipefail
           chmod +x gradlew ci-build.sh
           bash ci-build.sh 2>&1 | tee build.log
+
+      - name: Wipe signing key
+        if: always()
+        run: rm -f app/ci-debug.keystore
 
       - name: Publish APK to Release
         if: success()
