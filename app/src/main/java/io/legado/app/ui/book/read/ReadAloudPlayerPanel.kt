@@ -386,35 +386,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     private var uiState by mutableStateOf(PlayerUiState())
 
-    /** 收起态下这一串触摸是不是从胶囊上开始的；不是就把整串手势让给下面的阅读区 */
-    private var touchStartedOnCapsule = false
-
-    /**
-     * 这个面板是全屏 View（Compose 也是 fillMaxSize），收起成一条胶囊时它仍然盖在正文上。
-     * 读屏开着听书，双指左右扫全被这层吃掉，阅读器一次都收不到翻页 —— 用户看到的就是
-     * “一开朗读就翻不了页，不开朗读能翻”。所以收起态只认胶囊那一小块，其余一律返回 false，
-     * 让父容器把同一次手势交给下面的阅读区。
-     * 展开态（用户自己点开面板）保持原样：那时面板本来就该接管触摸。
-     */
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val collapsed = !expanded && !opening && visibility == VISIBLE
-        if (collapsed && !capsuleBounds.isEmpty) {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    touchStartedOnCapsule = capsuleBounds.contains(ev.x, ev.y)
-                    if (!touchStartedOnCapsule) return false
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val handled = if (touchStartedOnCapsule) super.dispatchTouchEvent(ev) else false
-                    touchStartedOnCapsule = false
-                    return handled
-                }
-                else -> if (!touchStartedOnCapsule) return false
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-
     init {
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         addView(
