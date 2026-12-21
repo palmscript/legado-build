@@ -6221,6 +6221,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             // 读屏开着时看不见位移，只表现为“翻页一点动静都没有”。
             // 现在只有“朗读位置正好落在用户当前这一页里”才更新高亮，其余一律不动。
             if (BaseReadAloudService.isPlay() && isCurrentReadAloudProgress(progress)) {
+                // 断点：朗读推进到哪儿就落盘到哪儿，但只写数据库，不动内存里的页面位置。
+                // 页面照样不跟随（下面只在高亮落在本页时重绘），退出后靠这条记录续读。
+                ReadBook.saveReadAloudBreakpoint(chapterStart)
                 ReadBook.curTextChapter?.let { textChapter ->
                     val pageIndex = ReadBook.durPageIndex
                     val page = textChapter.getPage(pageIndex) ?: return@let

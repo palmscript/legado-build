@@ -451,7 +451,28 @@ abstract class BaseReadAloudService : BaseService(),
         return targetPageIndex to targetStartPos
     }
 
+    /**
+     * 服务停止前把最后一句的位置落盘，保证“停在哪儿就从哪儿续”。
+     * 进度事件里每 2 秒已经在写，这里再补一次最终值，覆盖“最后一句还没到 2 秒就退出”的空档。
+     */
+    private fun persistReadAloudBreakpoint() {
+        val pos = readAloudCues.getOrNull(nowSpeak)?.chapterPosition
+            ?: readAloudCues.lastOrNull()?.chapterPosition
+            ?: return
+        if (pos < 0) return
+        ReadBook.saveReadAloudBreakpoint(pos, force = true)
+    }
+
+    /**
+     * 从最近任务里划掉会走这里，进程随后被杀，onDestroy 不一定来得及。
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        persistReadAloudBreakpoint()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        persistReadAloudBreakpoint()
         floatingWindow?.dispose()
         floatingWindow = null
         super.onDestroy()

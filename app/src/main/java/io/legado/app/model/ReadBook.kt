@@ -118,7 +118,13 @@ object ReadBook : CoroutineScope by MainScope() {
     private val curChapterLoadingLock = Mutex()
     private val nextChapterLoadingLock = Mutex()
     var readStartTime: Long = System.currentTimeMillis()
-    private const val READ_ALOUD_USER_NAVIGATION_LOCK_MS = 1500L
+    /**
+     * 用户手翻之后，朗读不再抢着写断点的保护期。
+     *
+     * 上游是 1500ms，只够挡住“翻页那一瞬”；用户翻过去看两眼再回来，两秒一过位置就被朗读盖回去。
+     * 断点要求“最后停在哪儿就从哪儿续”，所以放宽到 5s：手翻算数 5 秒，之后仍在听就以听的位置为准。
+     */
+    private const val READ_ALOUD_USER_NAVIGATION_LOCK_MS = 5000L
     @Volatile
     private var readAloudUserNavigationUntil = 0L
     @Volatile
@@ -1878,6 +1884,63 @@ object ReadBook : CoroutineScope by MainScope() {
             callBack?.loadChapterList(it)
         }
         saveRead(fullUpdate = true)
+    }
+
+    @Volatile
+    private var lastAloudBreakpointSavedAt = 0L
+
+    /**
+     * 朗读推进只落盘“断点”，绝不改内存里的 durChapterPos。
+     *
+     * 两件事必须分开：
+     *   内存 durChapterPos 是页面位置，只有用户翻页能改，否则用户下一次翻页会从朗读处起跳；
+     *   数据库里的 durChapterPos 是“最后停下的位置”，朗读和手翻都往里写，谁最后动谁算数。
+     * v1.1.58 把进度事件整条摘掉，页面是自由了，断点也一起没了，退出只能从章首重来。
+     *
+     * 写入规则：用户刚翻过页（保护期内）直接放弃，交给翻页那次 saveRead 生效；
+     * 其余按 2 秒节流落盘，进程被杀最多丢 2 秒。
+     */
+    fun saveReadAloudBreakpoint(chapterPos: Int, force: Boolean = false) {
+        val targetBook = book ?: return
+        if (isReadAloudUserNavigationActive()) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAloudBreakpointSavedAt < 2000L) return
+        lastAloudBreakpointSavedAt = now
+        val chapterIndex = durChapterIndex
+        val safePos = chapterPos.coerceAtLeast(0)
+        if (targetBook.durChapterIndex == chapterIndex && targetBook.durChapterPos == safePos) {
+            return
+        }
+        targetBook.lastCheckCount = 0
+        targetBook.durChapterIndex = chapterIndex
+        targetBook.durChapterPos = safePos
+        targetBook.durChapterTime = now
+        val snapshot = targetBook.copy().also {
+            it.infoHtml = targetBook.infoHtml
+            it.tocHtml = targetBook.tocHtml
+            it.downloadUrls = targetBook.downloadUrls
+        }
+        val chapterTitle = curTextChapter
+            ?.takeIf { it.chapter.index == chapterIndex }
+            ?.chapter?.title
+            ?.takeIf(String::isNotBlank)
+            ?: snapshot.durChapterTitle
+        executor.execute {
+            kotlin.runCatching {
+                appDb.bookDao.updateReadProgress(
+                    bookUrl = snapshot.bookUrl,
+                    lastCheckCount = snapshot.lastCheckCount,
+                    durChapterTitle = chapterTitle,
+                    durChapterIndex = snapshot.durChapterIndex,
+                    durChapterPos = snapshot.durChapterPos,
+                    durChapterTime = snapshot.durChapterTime
+                )
+                appDb.readRecentBookDao.insert(ReadRecentBook(snapshot.bookUrl, now))
+                ReadRecordWidgetStore.updateRecentSnapshot(snapshot, now)
+            }.onFailure {
+                AppLog.put("保存朗读断点出错\n$it", it)
+            }
+        }
     }
 
     fun saveRead(pageChanged: Boolean = false, fullUpdate: Boolean = false) {

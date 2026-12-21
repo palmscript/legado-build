@@ -18,6 +18,8 @@ v1.1.58 日志坐实：345 次“合成完成”全是 44 字节空壳（判据�
         加 2048 字节门槛、3 秒不增长即失败；同时退掉翻页跟随、进度不再写位置。
 v1.1.59 v1.1.58 仍翻不动页：每 100ms 拽回页面的是朗读自己的 moveToNextPage →
         用户翻走就不再替他翻；起播不铺全屏抽屉；删掉重复的 dispatchTouchEvent。
+        断点回归：v1.1.58 摘掉进度写入时，把上游靠 durChapterPos 记断点的机制一并摘了，
+        退出一律从章首重来 → 断点改为独立落盘，页面位置仍归用户。
 ------------------------------------------------------------------------
 
 [ v1.1.59-custom ]  2026-12-21
@@ -30,15 +32,24 @@ v1.1.59 v1.1.58 仍翻不动页：每 100ms 拽回页面的是朗读自己的 mo
 产物：待回填
 SHA-256：待回填
 
-0 本版两件事：朗读自己的自动翻页不再跟用户抢位置；起播不再铺一层全屏抽屉。
+0 本版三件事：朗读自己的自动翻页不再跟用户抢位置；起播不再铺一层全屏抽屉；断点续读恢复。
 1 自动翻页加判据（三处，同一道）：HttpReadAloudService 播放进度循环、
   TTSReadAloudService 的 onStart 与 onRangeStart，原来只要朗读位置越过下一页开头就
   ReadBook.moveToNextPage(fromReadAloud = true)。现在先查 ReadBook.durPageIndex 是不是朗读这一页，
   是才替他翻；用户已经翻走就只推进朗读游标，不动阅读位置。
 2 起播 onAloudState(PLAY) 只落收起胶囊，不再 showPanel 展开；进书时“面板待开”分支也不再弹抽屉。
 3 删掉上一版误加的重复 dispatchTouchEvent（文件里原有一个，再加一个直接冲突过载）。
-4 数据安全：不删缓存、不动数据库与书源，覆盖安装即可。
-5 本版不加任何用户开关。
+4 断点续读恢复。根因是 v1.1.58 把 ReadBookActivity 里同步读进度那段整条摘掉，而上游正是靠
+  那句 ReadBook.durChapterPos = chapterStart 记断点的（基线 c59616f 原文可查），摘掉等于把上游
+  核心一起摘了：读一整章退出，位置还停在起播处，回来从章首重来。
+5 改法：新增 ReadBook.saveReadAloudBreakpoint(chapterPos, force)。朗读推进只把位置写进数据库
+  （updateReadProgress），内存里的 durChapterPos 一律不动，所以页面照样不跟随、翻页不会被拽回。
+  写入按 2 秒节流，HttpReadAloudService/BaseReadAloudService 的 onTaskRemoved 与 onDestroy 再补
+  最后一次最终值。
+6 谁最后动谁算数：上游保护期 READ_ALOUD_USER_NAVIGATION_LOCK_MS 由 1500ms 放宽到 5000ms。
+  用户手翻（含翻回来）算数 5 秒内朗读不覆盖；超过 5 秒仍在听，则以听的位置为准。
+7 数据安全：不删缓存、不动数据库结构与书源，覆盖安装即可。
+8 本版不加任何用户开关。
 ------------------------------------------------------------------------
 
 [ v1.1.58-custom ]  2026-12-21
