@@ -3,10 +3,10 @@
 基础版本：legado 3.26.120920（versionCode 10001）
 上游来源：rimvoid/legado（GPL-3.0）
 定制包名：io.legado.app.debug
-构建记录：待回填
+构建记录：GitHub Actions run 50779797927（commit 4c2a79c），2026-12-21 10:19Z 起，18:42 完成
 签名：沿用固定证书（SHA-256 d6441f18…），可覆盖升级，数据保留
-产物：待回填
-SHA-256：待回填
+产物：legado定制版_3.26.12211025_翻页自由_合成空壳不放行_1842.apk（24,285,211 字节）
+SHA-256：cfb9ee9472731e71cc6d486bf22bcbba90b694b2f7211e77d079a9ae32bafba4
 
 0 这一版是拿日志定位到的：用户提供的 12-21 16:11 日志里，
   ExoPlaybackException: Source error 全部来自同一个原因——
