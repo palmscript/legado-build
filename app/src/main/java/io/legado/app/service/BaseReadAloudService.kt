@@ -361,8 +361,11 @@ abstract class BaseReadAloudService : BaseService(),
             if (chapterIndex < 0 || chapterPosition < 0) return@observeEvent
             // 只认同一章。翻页本来就在章内移动；跨章由章节切换那套逻辑负责，这里不越界。
             if (chapterIndex != ReadBook.durChapterIndex) return@observeEvent
-            // 起播位置就用上游算出来的新页首字符，不另算间距、不按段数换算。
-            moveToCue(-1, chapterPosition, chapterIndex, play = !pause, fromUserPage = true)
+            // 听书时用户翻页：这里一律不动朗读、不动播放器、不动阅读位置。
+            // v1.1.54 起这里会 moveToCue + playStop/play，等于每翻一页就把播放重建一次，
+            // 并且把朗读位置写回段首、触发重绘，页面被拽回去——表现就是“点了听书就不能翻页”。
+            // 翻页是阅读器的事，朗读只按自己的游标往下走，两边互不接管。
+            AppLog.putDebug("用户翻页 chapterPos=$chapterPosition 朗读不跟随 cue=$nowSpeak")
         }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
