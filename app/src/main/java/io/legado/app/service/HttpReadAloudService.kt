@@ -568,9 +568,10 @@ class HttpReadAloudService : BaseReadAloudService(),
         exoPlayer.clearMediaItems()
         downloadTask?.cancel()
         downloadTask = execute {
+            // 预取已经移到锁外，httpTts 必须在锁外就取好，否则作用域够不着
+            val httpTts = ReadAloud.httpTTS
             downloadTaskActiveLock.withLock {
                 ensureActive()
-                val httpTts = ReadAloud.httpTTS
                 val requests = buildCurrentAudioRequests(httpTts)
                 val concurrency = maxSynthesisThreadCount(requests)
                 // 系统引擎一次只能合成一句，但“合成一句、放一句、播完再等下一句”就是句间必停：
@@ -584,7 +585,13 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val size = if (base == 0) concurrency else aheadBatch
                     val end = minOf(base + size, requests.size)
                     val batch = requests.subList(base, end)
-                    if (!prepareAudioRequests(batch, pauseOnFailure = base == 0)) return@execute
+                    // 以前这里是一批失败就 return@execute：一章里只要有一段合不出来，
+                    // 整章剩下的段全部不再合成，播放列表到那儿就断，听感就是“念到后面突然没了”。
+                    // 越到章末需要现场合成的段越多，所以看起来是越往后越容易崩。
+                    // 现在只有首批就失败才放弃（那说明引擎整体不可用）；
+                    // 后续批里的失败段已经在 prepareAudioRequest 里补了静默占位，段数不会缺。
+                    val batchOk = prepareAudioRequests(batch, pauseOnFailure = base == 0)
+                    if (!batchOk && base == 0) return@execute
                     launch(Main) {
                         batch.forEach { request ->
                             val file = getSpeakFileAsMd5(request.fileName)
@@ -595,8 +602,11 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
                     base = end
                 }
-                preDownloadAudios(httpTts)
             }
+            // 预取移出锁外：原来它在 downloadTaskActiveLock 里面等下一章，
+            // 最长 10 分钟，这期间任何重建/重试都要排队等这把锁，
+            // 于是“停一下、自己恢复、又停”的间隔越来越短。
+            preDownloadAudios(httpTts)
         }.onError {
             if (it is CancellationException) return@onError
             AppLog.put("朗读下载出错\n${it.localizedMessage}", it, true)
@@ -612,9 +622,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         exoPlayer.clearMediaItems()
         downloadTask?.cancel()
         downloadTask = execute {
+            val httpTts = ReadAloud.httpTTS
             downloadTaskActiveLock.withLock {
                 ensureActive()
-                val httpTts = ReadAloud.httpTTS
                 val requests = buildCurrentAudioRequests(httpTts)
                 val workerCount = maxSynthesisThreadCount(requests)
                 val downloaderChannel = Channel<AudioDownloadTask>((workerCount * 2).coerceAtLeast(4))
@@ -642,45 +652,42 @@ class HttpReadAloudService : BaseReadAloudService(),
                             exoPlayer.addMediaSource(mediaSource)
                         }
                     }
-                    preDownloadAudiosStream(httpTts, downloaderChannel)
                 } finally {
                     downloaderChannel.close()
                 }
             }
+            // 同一条：预取不占锁。这里不再往 downloaderChannel 里塞任务，
+            // 通道在 finally 里已经关了；预取只做文件层合成，下一章要播时直接读文件。
+            preDownloadAudiosStream(httpTts)
         }.onError {
             if (it is CancellationException) return@onError
             AppLog.put("朗读下载出错\n${it.localizedMessage}", it, true)
         }
     }
 
-    private suspend fun preDownloadAudiosStream(
-        httpTts: HttpTTS?,
-        downloaderChannel: Channel<AudioDownloadTask>
-    ) {
-        waitForNextChapterAudioRequests(httpTts).forEach { request ->
-            currentCoroutineContext().ensureActive()
-            val dataSourceFactory = createDataSourceFactory(
-                request.httpTts,
-                request.speakText,
-                request.route,
-                request.fileName
-            )
-            val downloader = createDownloader(dataSourceFactory, request.fileName)
-            downloaderChannel.send(AudioDownloadTask(request, downloader))
-        }
+    private suspend fun preDownloadAudiosStream(httpTts: HttpTTS?) {
+        prepareAudioRequests(
+            waitForNextChapterAudioRequests(httpTts),
+            pauseOnFailure = false
+        )
     }
 
     private suspend fun waitForNextChapterAudioRequests(httpTts: HttpTTS?): List<SpeakAudioRequest> {
         val bookUrl = ReadBook.book?.bookUrl ?: return emptyList()
         val currentChapterIndex = ReadBook.durChapterIndex
-        repeat(120) { attempt ->
+        // 没有下一章（书末）或下一章还没加载完：直接返回，不要在这儿空等。
+        // 原来这里等 120 次 × 5 秒 = 10 分钟，而且是守在 downloadTaskActiveLock 里等的，
+        // 期间任何重建都被挡在锁外面——这就是“读到后面停一下、自己恢复、间隔越来越短”。
+        if (ReadBook.nextTextChapter == null) return emptyList()
+        // 上限收到 30 秒：下一章的加载是由翻章触发的，这里多等也不会推动它。
+        repeat(6) { attempt ->
             currentCoroutineContext().ensureActive()
             if (ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex != currentChapterIndex) {
                 return emptyList()
             }
             val requests = buildNextChapterAudioRequests(httpTts)
             if (requests.isNotEmpty()) return requests
-            if (attempt < 119) delay(5_000)
+            if (attempt < 5) delay(5_000)
         }
         return emptyList()
     }
@@ -794,6 +801,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             true
             }.getOrElse { throwable ->
                 if (throwable is CancellationException) throw throwable
+                // 这一段确实合不出来（超时、引擎报错、文件写不出来）。
+                // 补一段静默占位，保证每个 cue 在播放列表里都有对应的项：
+                // 缺项会让播放推进跳过整段甚至错位，比“这一段没声”严重得多。
+                AppLog.put("合成失败，改用静默占位 cue=${request.index}", throwable)
+                dumpReadAloudError("合成失败，静默占位", throwable)
+                runCatching { createSilentSound(request.fileName) }
                 if (pauseOnFailure) pauseReadAloud()
                 false
             }
