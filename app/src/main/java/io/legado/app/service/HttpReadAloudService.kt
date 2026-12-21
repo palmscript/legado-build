@@ -451,7 +451,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         cueIndex: Int,
         chapterPosition: Int,
         expectedChapterIndex: Int,
-        play: Boolean
+        play: Boolean,
+        fromUserPage: Boolean
     ) {
         if (expectedChapterIndex >= 0 && expectedChapterIndex != ReadBook.durChapterIndex) return
         val targetIndex = when {
@@ -469,7 +470,11 @@ class HttpReadAloudService : BaseReadAloudService(),
             // 等于把自己的合成任务掐死，于是首句永远等不到，只能让用户点第二次。
             // 现在只记下想播的句子，等播放列表真正更新后再自己接上。
             pendingCueIndex = targetIndex
-            syncToCueIndex(targetIndex)
+            if (fromUserPage) {
+                alignCueToUserPage(targetIndex, chapterPosition)
+            } else {
+                syncToCueIndex(targetIndex)
+            }
             upTtsProgress(readAloudNumber + 1)
             if (!play) {
                 pendingCueIndex = null
@@ -480,7 +485,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             return
         }
         playIndexJob?.cancel()
-        syncToCueIndex(targetIndex)
+        if (fromUserPage) {
+            // 用户翻页：朗读挪到这一页，阅读位置保持用户翻到的页首，不回弹
+            alignCueToUserPage(targetIndex, chapterPosition)
+        } else {
+            syncToCueIndex(targetIndex)
+        }
         applySpeakerVolume(targetIndex)
         upTtsProgress(readAloudNumber + 1)
         exoPlayer.seekTo(mediaIndex, 0L)

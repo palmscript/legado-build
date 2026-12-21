@@ -270,6 +270,23 @@ abstract class BaseReadAloudService : BaseService(),
         return true
     }
 
+    /**
+     * 用户翻页后，把朗读挪到“这一页”对应的段，但阅读位置留在用户翻到的页首。
+     *
+     * 不能用 syncToCueIndex：它会把 readAloudNumber 退回段首。段常常跨页，
+     * 段首落在上一页，随后每一条朗读进度事件都把 durChapterPos 改回段首、
+     * 触发重绘，页面就被拽回上一页 —— 表现就是“翻页被弄坏了”。
+     * 这里保留页首位置，只把段内偏移（paragraphStartPos）留给这一段去截取。
+     */
+    internal fun alignCueToUserPage(cueIndex: Int, pageStartPosition: Int) {
+        val cueStart = readAloudCues.getOrNull(cueIndex)?.chapterPosition ?: pageStartPosition
+        nowSpeak = cueIndex
+        readAloudNumber = pageStartPosition
+        paragraphStartPos = (pageStartPosition - cueStart)
+            .coerceIn(0, contentList.getOrNull(cueIndex)?.length ?: 0)
+        pageIndex = readAloudCues.getOrNull(cueIndex)?.pageIndex ?: pageIndex
+    }
+
     private fun findReadableCueIndex(startIndex: Int, direction: Int): Int {
         var index = startIndex
         while (index in contentList.indices) {
@@ -345,7 +362,7 @@ abstract class BaseReadAloudService : BaseService(),
             // 只认同一章。翻页本来就在章内移动；跨章由章节切换那套逻辑负责，这里不越界。
             if (chapterIndex != ReadBook.durChapterIndex) return@observeEvent
             // 起播位置就用上游算出来的新页首字符，不另算间距、不按段数换算。
-            moveToCue(-1, chapterPosition, chapterIndex, play = !pause)
+            moveToCue(-1, chapterPosition, chapterIndex, play = !pause, fromUserPage = true)
         }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
@@ -1093,7 +1110,8 @@ abstract class BaseReadAloudService : BaseService(),
         cueIndex: Int,
         chapterPosition: Int,
         expectedChapterIndex: Int,
-        play: Boolean
+        play: Boolean,
+        fromUserPage: Boolean = false
     ) {
         if (expectedChapterIndex >= 0 && expectedChapterIndex != ReadBook.durChapterIndex) return
         val targetIndex = when {
@@ -1103,7 +1121,11 @@ abstract class BaseReadAloudService : BaseService(),
         }
         if (targetIndex !in contentList.indices) return
         playStop()
-        syncToCueIndex(targetIndex)
+        if (fromUserPage) {
+            alignCueToUserPage(targetIndex, chapterPosition)
+        } else {
+            syncToCueIndex(targetIndex)
+        }
         upTtsProgress(readAloudNumber + 1)
         if (play) {
             play()
