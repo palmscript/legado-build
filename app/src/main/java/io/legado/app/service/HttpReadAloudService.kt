@@ -484,10 +484,14 @@ class HttpReadAloudService : BaseReadAloudService(),
             pendingCueIndex = targetIndex
             if (fromUserPage) {
                 alignCueToUserPage(targetIndex, chapterPosition)
+                // 用户翻页但音频还没就绪：进度必须报“新页首”，不能报旧位置，
+                // 否则阅读页拿到的是旧位置，1.5 秒让位一过就把页面拽回原处，
+                // 表现就是“往回翻没反应、只能往后翻”。
+                upTtsProgress(chapterPosition)
             } else {
                 syncToCueIndex(targetIndex)
+                upTtsProgress(readAloudNumber + 1)
             }
-            upTtsProgress(readAloudNumber + 1)
             if (!play) {
                 pendingCueIndex = null
                 playStop()

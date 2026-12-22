@@ -588,6 +588,7 @@ object ReadBook : CoroutineScope by MainScope() {
             callBack?.upMenuView()
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
             curPageChanged(fromReadAloud = fromReadAloud)
+            notifyReadAloudUserPageTurn(fromReadAloud)
             return true
         } else {
             AppLog.putDebug("跳转下一章失败,没有下一章")
@@ -635,6 +636,7 @@ object ReadBook : CoroutineScope by MainScope() {
             callBack?.upMenuView()
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
             curPageChanged(fromReadAloud = fromReadAloud)
+            notifyReadAloudUserPageTurn(fromReadAloud)
             return true
         } else {
             AppLog.putDebug("跳转下一章失败,没有下一章")
@@ -680,6 +682,7 @@ object ReadBook : CoroutineScope by MainScope() {
             saveRead()
             callBack?.upMenuView()
             curPageChanged(fromReadAloud = fromReadAloud)
+            notifyReadAloudUserPageTurn(fromReadAloud)
             return true
         } else {
             return false
