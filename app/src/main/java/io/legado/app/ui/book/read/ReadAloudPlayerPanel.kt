@@ -377,6 +377,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var readMenuAvoidBounds: RectF? = null
     private var openToken = 0
     private val capsuleBounds = RectF()
+    private val EXPANDED_PASS_THROUGH_RANGE = 0.10f..0.55f
     private var capsulePosition by mutableStateOf(CapsulePositionState())
     private var switchingTtsEngine = false
     private var pendingTtsEngineSwitch: PendingTtsEngineSwitch? = null
@@ -457,12 +458,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     playbackBuffering = true
                 }
                 syncPlaybackUiState()
-                // 起播只显示收起的胶囊条，不展开面板。
-                // 展开态带一整层全屏遮罩，读屏开着时用户双指左右扫，手势全落在遮罩上，
-                // 阅读器收不到翻页 —— 表现就是“一开朗读就翻不了页，不开朗读一切正常”。
-                // 想让面板出来，点头上的胶囊即可。
                 if (autoExpand && !dismissedForCurrentRun && (visibility != VISIBLE || !expanded)) {
-                    showPanel(expand = false, animateFromBottom = false)
+                    showPanel(animateFromBottom = true)
                 }
             }
 
@@ -1003,11 +1000,20 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (visibility == VISIBLE && !expanded && !uiState.roleStatusVisible && !uiState.roleDetailVisible) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
+        if (visibility == VISIBLE && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (!expanded && !uiState.roleStatusVisible && !uiState.roleDetailVisible &&
                 !capsuleBounds.contains(ev.x, ev.y)
             ) {
+                // 收起态：胶囊之外的触摸一律放行给阅读区，让翻页手势能到书页
                 return false
+            }
+            if (expanded && height > 0) {
+                // 展开态：顶部标题栏与底部控件卡之外的中段是背景氛围图，没有任何交互，
+                // 放行给阅读区 —— 面板开着也能直接翻页，不必先按返回收面板。
+                val ratio = ev.y / height
+                if (ratio in EXPANDED_PASS_THROUGH_RANGE) {
+                    return false
+                }
             }
         }
         return super.dispatchTouchEvent(ev)
