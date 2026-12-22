@@ -516,10 +516,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                     && readAloudNumber + cueStartOffset + 1 > it.getReadLength(pageIndex + 1)
                 ) {
                     pageIndex++
-                    // 用户已经自己翻走，就别再把页面拽回朗读页
-                    if (ReadBook.durPageIndex == pageIndex - 1) {
-                        ReadBook.moveToNextPage(fromReadAloud = true)
-                    }
+                    ReadBook.moveToNextPage(fromReadAloud = true)
                 }
                 upTtsProgress(readAloudNumber + cueStartOffset + 1)
             }
@@ -560,10 +557,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                     && readAloudNumber + cueStartOffset + start > it.getReadLength(pageIndex + 1)
                 ) {
                     pageIndex++
-                    // 同上：用户翻到哪页就留在哪页，朗读不替他翻
-                    if (ReadBook.durPageIndex == pageIndex - 1) {
-                        ReadBook.moveToNextPage(fromReadAloud = true)
-                    }
+                    ReadBook.moveToNextPage(fromReadAloud = true)
                     upTtsProgress(readAloudNumber + cueStartOffset + start)
                 }
             }

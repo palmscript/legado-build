@@ -1720,13 +1720,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     textChapter.getReadLength(pageIndex + 1)
                 ) {
                     pageIndex++
-                    // 只有用户就停在朗读这一页时，才由朗读替他把页面翻过去。
-                    // 用户自己已经翻到别的页了，朗读就只管自己的游标往下走，
-                    // 绝不再去 moveToNextPage 改阅读位置 —— 以前这里每 100 毫秒试一次，
-                    // 用户辛苦翻走的页会被立刻拽回来，读屏下表现就是“翻页没反应”。
-                    if (ReadBook.durPageIndex == pageIndex - 1) {
-                        ReadBook.moveToNextPage(fromReadAloud = true)
-                    }
+                    ReadBook.moveToNextPage(fromReadAloud = true)
                     upTtsProgress(readAloudNumber + cueStartOffset + position.toInt())
                 }
                 if (position >= speakTextLength) break

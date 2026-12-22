@@ -119,12 +119,9 @@ object ReadBook : CoroutineScope by MainScope() {
     private val nextChapterLoadingLock = Mutex()
     var readStartTime: Long = System.currentTimeMillis()
     /**
-     * 用户手翻之后，朗读不再抢着写断点的保护期。
-     *
-     * 上游是 1500ms，只够挡住“翻页那一瞬”；用户翻过去看两眼再回来，两秒一过位置就被朗读盖回去。
-     * 断点要求“最后停在哪儿就从哪儿续”，所以放宽到 5s：手翻算数 5 秒，之后仍在听就以听的位置为准。
+     * 用户手翻之后，朗读在这么短时间内不抢着改阅读位置。上游值 1500ms，原样保留。
      */
-    private const val READ_ALOUD_USER_NAVIGATION_LOCK_MS = 5000L
+    private const val READ_ALOUD_USER_NAVIGATION_LOCK_MS = 1500L
     @Volatile
     private var readAloudUserNavigationUntil = 0L
     @Volatile
