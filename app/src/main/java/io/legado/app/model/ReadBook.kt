@@ -1908,35 +1908,29 @@ object ReadBook : CoroutineScope by MainScope() {
         lastAloudBreakpointSavedAt = now
         val chapterIndex = durChapterIndex
         val safePos = chapterPos.coerceAtLeast(0)
-        if (targetBook.durChapterIndex == chapterIndex && targetBook.durChapterPos == safePos) {
-            return
-        }
-        targetBook.lastCheckCount = 0
-        targetBook.durChapterIndex = chapterIndex
-        targetBook.durChapterPos = safePos
-        targetBook.durChapterTime = now
-        val snapshot = targetBook.copy().also {
-            it.infoHtml = targetBook.infoHtml
-            it.tocHtml = targetBook.tocHtml
-            it.downloadUrls = targetBook.downloadUrls
-        }
+        val bookUrl = targetBook.bookUrl
+        // 只走 SQL，绝不改内存里的 Book 字段。
+        // Book 是阅读页、书架、云同步共用的同一个实例：ReadBook.kt 里 220/255 行会拿
+        // book.durChapterPos 重置阅读位置，476/484 行拿它做进度比较。v1.1.59 直接改
+        // targetBook.durChapterPos，等于把朗读位置塞进界面自己的位置，表现就是翻页乱跳；
+        // 关了读屏照样乱，因为脏值留在 Book 上，之后任何一次重新初始化都会跳过去。
         val chapterTitle = curTextChapter
             ?.takeIf { it.chapter.index == chapterIndex }
             ?.chapter?.title
             ?.takeIf(String::isNotBlank)
-            ?: snapshot.durChapterTitle
+            ?: targetBook.durChapterTitle
+        val lastCheckCount = targetBook.lastCheckCount
         executor.execute {
             kotlin.runCatching {
                 appDb.bookDao.updateReadProgress(
-                    bookUrl = snapshot.bookUrl,
-                    lastCheckCount = snapshot.lastCheckCount,
+                    bookUrl = bookUrl,
+                    lastCheckCount = lastCheckCount,
                     durChapterTitle = chapterTitle,
-                    durChapterIndex = snapshot.durChapterIndex,
-                    durChapterPos = snapshot.durChapterPos,
-                    durChapterTime = snapshot.durChapterTime
+                    durChapterIndex = chapterIndex,
+                    durChapterPos = safePos,
+                    durChapterTime = now
                 )
-                appDb.readRecentBookDao.insert(ReadRecentBook(snapshot.bookUrl, now))
-                ReadRecordWidgetStore.updateRecentSnapshot(snapshot, now)
+                appDb.readRecentBookDao.insert(ReadRecentBook(bookUrl, now))
             }.onFailure {
                 AppLog.put("保存朗读断点出错\n$it", it)
             }
