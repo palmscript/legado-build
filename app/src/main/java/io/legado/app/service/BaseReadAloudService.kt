@@ -158,6 +158,8 @@ abstract class BaseReadAloudService : BaseService(),
     internal var speechItems = emptyList<ReadAloudSpeechPlanItem>()
     internal var readAloudPlanKey = ""
     internal var nowSpeak: Int = 0
+    @Volatile
+    private var lastUserPageFollowAt = 0L
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
     internal var pageIndex = 0
@@ -361,11 +363,23 @@ abstract class BaseReadAloudService : BaseService(),
             if (chapterIndex < 0 || chapterPosition < 0) return@observeEvent
             // 只认同一章。翻页本来就在章内移动；跨章由章节切换那套逻辑负责，这里不越界。
             if (chapterIndex != ReadBook.durChapterIndex) return@observeEvent
-            // 听书时用户翻页：这里一律不动朗读、不动播放器、不动阅读位置。
-            // v1.1.54 起这里会 moveToCue + playStop/play，等于每翻一页就把播放重建一次，
-            // 并且把朗读位置写回段首、触发重绘，页面被拽回去——表现就是“点了听书就不能翻页”。
-            // 翻页是阅读器的事，朗读只按自己的游标往下走，两边互不接管。
-            AppLog.putDebug("用户翻页 chapterPos=$chapterPosition 朗读不跟随 cue=$nowSpeak")
+            // 听书时用户翻页：朗读跟到用户翻到的这一页。方向是“声跟页”，不是上游的“页跟声”。
+            //
+            // 上游做成页跟声：朗读推进就改 durChapterPos 再重绘，1.5 秒保护期一过页面被拽回。
+            // 这里反过来——页面完全归用户，翻页事件到了才把朗读挪过去，而且只 seek 到对应那一句：
+            // 不 playStop、不重建播放器（playStop 会 cancel 掉正在合成的任务，那是 v1.1.54 的病根）。
+            // 同章内才跟；跨章由章节切换那套逻辑负责，这里不越界。
+            val now = System.currentTimeMillis()
+            if (now - lastUserPageFollowAt < 300L) return@observeEvent
+            lastUserPageFollowAt = now
+            AppLog.putDebug("用户翻页 chapterPos=$chapterPosition 朗读跟随 cue=$nowSpeak")
+            moveToCue(
+                cueIndex = -1,
+                chapterPosition = chapterPosition,
+                expectedChapterIndex = chapterIndex,
+                play = isPlay(),
+                fromUserPage = true
+            )
         }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
