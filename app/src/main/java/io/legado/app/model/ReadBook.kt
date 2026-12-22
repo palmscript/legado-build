@@ -1883,57 +1883,6 @@ object ReadBook : CoroutineScope by MainScope() {
         saveRead(fullUpdate = true)
     }
 
-    @Volatile
-    private var lastAloudBreakpointSavedAt = 0L
-
-    /**
-     * 朗读推进只落盘“断点”，绝不改内存里的 durChapterPos。
-     *
-     * 两件事必须分开：
-     *   内存 durChapterPos 是页面位置，只有用户翻页能改，否则用户下一次翻页会从朗读处起跳；
-     *   数据库里的 durChapterPos 是“最后停下的位置”，朗读和手翻都往里写，谁最后动谁算数。
-     * v1.1.58 把进度事件整条摘掉，页面是自由了，断点也一起没了，退出只能从章首重来。
-     *
-     * 写入规则：用户刚翻过页（保护期内）直接放弃，交给翻页那次 saveRead 生效；
-     * 其余按 2 秒节流落盘，进程被杀最多丢 2 秒。
-     */
-    fun saveReadAloudBreakpoint(chapterPos: Int, force: Boolean = false) {
-        val targetBook = book ?: return
-        if (isReadAloudUserNavigationActive()) return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastAloudBreakpointSavedAt < 2000L) return
-        lastAloudBreakpointSavedAt = now
-        val chapterIndex = durChapterIndex
-        val safePos = chapterPos.coerceAtLeast(0)
-        val bookUrl = targetBook.bookUrl
-        // 只走 SQL，绝不改内存里的 Book 字段。
-        // Book 是阅读页、书架、云同步共用的同一个实例：ReadBook.kt 里 220/255 行会拿
-        // book.durChapterPos 重置阅读位置，476/484 行拿它做进度比较。v1.1.59 直接改
-        // targetBook.durChapterPos，等于把朗读位置塞进界面自己的位置，表现就是翻页乱跳；
-        // 关了读屏照样乱，因为脏值留在 Book 上，之后任何一次重新初始化都会跳过去。
-        val chapterTitle = curTextChapter
-            ?.takeIf { it.chapter.index == chapterIndex }
-            ?.chapter?.title
-            ?.takeIf(String::isNotBlank)
-            ?: targetBook.durChapterTitle
-        val lastCheckCount = targetBook.lastCheckCount
-        executor.execute {
-            kotlin.runCatching {
-                appDb.bookDao.updateReadProgress(
-                    bookUrl = bookUrl,
-                    lastCheckCount = lastCheckCount,
-                    durChapterTitle = chapterTitle,
-                    durChapterIndex = chapterIndex,
-                    durChapterPos = safePos,
-                    durChapterTime = now
-                )
-                appDb.readRecentBookDao.insert(ReadRecentBook(bookUrl, now))
-            }.onFailure {
-                AppLog.put("保存朗读断点出错\n$it", it)
-            }
-        }
-    }
-
     fun saveRead(pageChanged: Boolean = false, fullUpdate: Boolean = false) {
         val targetBook = book ?: return
         val targetChapterIndex = durChapterIndex
