@@ -100,6 +100,9 @@ abstract class BaseReadAloudService : BaseService(),
     AudioManager.OnAudioFocusChangeListener {
 
     companion object {
+        /** 用户翻页后让声音跟过去的节流：连翻多页时只认最后一次落点，避免声音碎成一片。 */
+        private const val USER_PAGE_FOLLOW_THROTTLE_MS = 300L
+
         @JvmStatic
         var isRun = false
             private set
@@ -158,6 +161,7 @@ abstract class BaseReadAloudService : BaseService(),
     internal var speechItems = emptyList<ReadAloudSpeechPlanItem>()
     internal var readAloudPlanKey = ""
     internal var nowSpeak: Int = 0
+    private var lastUserPageFollowAt = 0L
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
     internal var pageIndex = 0
@@ -361,11 +365,23 @@ abstract class BaseReadAloudService : BaseService(),
             if (chapterIndex < 0 || chapterPosition < 0) return@observeEvent
             // 只认同一章。翻页本来就在章内移动；跨章由章节切换那套逻辑负责，这里不越界。
             if (chapterIndex != ReadBook.durChapterIndex) return@observeEvent
-            // 听书时用户翻页：这里一律不动朗读、不动播放器、不动阅读位置。
-            // v1.1.54 起这里会 moveToCue + playStop/play，等于每翻一页就把播放重建一次，
-            // 并且把朗读位置写回段首、触发重绘，页面被拽回去——表现就是“点了听书就不能翻页”。
-            // 翻页是阅读器的事，朗读只按自己的游标往下走，两边互不接管。
-            AppLog.putDebug("用户翻页 chapterPos=$chapterPosition 朗读不跟随 cue=$nowSpeak")
+            if (!isPlay()) return@observeEvent
+            // 听书时用户自己翻页：声音跟到新页开头。
+            // 只 seek 播放位置，不写 ReadBook.durChapterPos —— 位置是用户翻出来的，
+            // 朗读只是跟过去，所以页面不会被回弹；这次位置由翻页那边的 saveRead 落库。
+            val now = System.currentTimeMillis()
+            if (now - lastUserPageFollowAt < USER_PAGE_FOLLOW_THROTTLE_MS) return@observeEvent
+            lastUserPageFollowAt = now
+            moveToCue(
+                cueIndex = -1,
+                chapterPosition = chapterPosition,
+                expectedChapterIndex = chapterIndex,
+                play = true,
+                fromUserPage = true
+            )
+            // 音频可能还没合成，seek 未必立刻落地。这里重新给页面一次让位，
+            // 免得朗读的下一条进度事件又把页面拉回旧位置。
+            ReadBook.markReadAloudUserNavigation()
         }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
@@ -451,7 +467,29 @@ abstract class BaseReadAloudService : BaseService(),
         return targetPageIndex to targetStartPos
     }
 
+    /**
+     * 退出前把“正在念的这一句”的位置直接写进数据库，带章号。
+     *
+     * 只写库、不动内存里的 ReadBook.durChapterPos —— 页面那边由用户和朗读自己维护，
+     * 这里只负责让下一次进来能从最后听到的那一句接着念。
+     */
+    private fun persistReadAloudBreakpoint() {
+        val cue = readAloudCues.getOrNull(nowSpeak) ?: return
+        if (cue.chapterPosition < 0) return
+        val targetChapter = playbackChapterIndex
+            .takeIf { it >= 0 }
+            ?: ReadBook.durChapterIndex
+        ReadBook.saveReadAloudBreakpoint(targetChapter, cue.chapterPosition)
+    }
+
+    /** 从最近任务里划掉时进程随后被杀，onDestroy 不一定来得及。 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        persistReadAloudBreakpoint()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        persistReadAloudBreakpoint()
         floatingWindow?.dispose()
         floatingWindow = null
         super.onDestroy()

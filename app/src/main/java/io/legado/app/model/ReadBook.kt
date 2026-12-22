@@ -1883,6 +1883,41 @@ object ReadBook : CoroutineScope by MainScope() {
         saveRead(fullUpdate = true)
     }
 
+    /**
+     * 只把“最后听到的那一句”的位置写进数据库，不动内存里的 Book 字段。
+     *
+     * Book 是阅读页、书架、云同步共用的同一个实例，改它会让下次初始化直接跳到朗读处；
+     * 这里只写库，保证退出后从最后听到的位置续读，页面归属不受影响。
+     */
+    fun saveReadAloudBreakpoint(chapterIndex: Int, chapterPos: Int) {
+        val targetBook = book ?: return
+        val now = System.currentTimeMillis()
+        val safeIndex = chapterIndex.coerceAtLeast(0)
+        val safePos = chapterPos.coerceAtLeast(0)
+        val bookUrl = targetBook.bookUrl
+        val chapterTitle = curTextChapter
+            ?.takeIf { it.chapter.index == safeIndex }
+            ?.chapter?.title
+            ?.takeIf(String::isNotBlank)
+            ?: targetBook.durChapterTitle
+        val lastCheckCount = targetBook.lastCheckCount
+        executor.execute {
+            kotlin.runCatching {
+                appDb.bookDao.updateReadProgress(
+                    bookUrl = bookUrl,
+                    lastCheckCount = lastCheckCount,
+                    durChapterTitle = chapterTitle,
+                    durChapterIndex = safeIndex,
+                    durChapterPos = safePos,
+                    durChapterTime = now
+                )
+                appDb.readRecentBookDao.insert(ReadRecentBook(bookUrl, now))
+            }.onFailure {
+                AppLog.put("保存朗读断点出错\n$it", it)
+            }
+        }
+    }
+
     fun saveRead(pageChanged: Boolean = false, fullUpdate: Boolean = false) {
         val targetBook = book ?: return
         val targetChapterIndex = durChapterIndex
