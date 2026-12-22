@@ -1,12 +1,8 @@
 name: Build Debug APK
 on:
+  # 只保留手动触发。公开仓库里不再因为一次代码推送就自动出安装包，
+  # 免得 Release 列表被试验版本刷满，外人刷到分不清哪个是成品。
   workflow_dispatch:
-  push:
-    branches: [ main ]
-    # 只归档文档的提交不该再触发一次半小时的打包
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
 jobs:
   build:
     runs-on: ubuntu-latest
