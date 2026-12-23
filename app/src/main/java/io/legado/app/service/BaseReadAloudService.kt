@@ -1270,7 +1270,10 @@ abstract class BaseReadAloudService : BaseService(),
             val chapter = ReadBook.curTextChapter ?: return
             if (latestBook.bookUrl != bookUrl ||
                 chapter.chapter.index != chapterIndex ||
-                chapter.chapter.url != chapterUrl ||
+                // 调用方常常只给章号（chapterUrl 为空），这里必须把空串当"不校验"，
+                // 否则 chapter.url 非空的书永远过不了这一关：跨章翻页、上一章都会
+                // 静默失败成"无法加载选中的章节"，表现就是卡在原章不动。
+                (chapterUrl.isNotEmpty() && chapter.chapter.url != chapterUrl) ||
                 !chapter.isCompleted
             ) {
                 failPendingRequest("无法加载选中的章节")
@@ -1686,8 +1689,27 @@ abstract class BaseReadAloudService : BaseService(),
 
     open fun prevChapter(continuePlayback: Boolean = true) {
         toLast = false
-        prepareChapterTransition(continuePlayback)
-        ReadBook.moveToPrevChapter(true, toLast = false, fromReadAloud = true)
+        val target = ReadBook.durChapterIndex - 1
+        if (target < 0) {
+            AppLog.putDebug("已经是第一章，没有上一章可退")
+            if (continuePlayback && !isPlay()) resumeReadAloud()
+            return
+        }
+        if (!continuePlayback) {
+            // 暂停态：只挪页面，不出声，保持上游行为
+            prepareChapterTransition(false)
+            ReadBook.moveToPrevChapter(true, toLast = false, fromReadAloud = true)
+            return
+        }
+        // 播放态统一按"章号 + 位置"重新起读。
+        // 上一章往往刚听过、文本已经在缓存里，缓存命中时上游 moveToPrevChapter
+        // 不会触发重新起读：章号变了、声音却停了 —— 就是"回不到上一章、卡在这一章"。
+        playFromPosition(
+            bookUrl = ReadBook.book?.bookUrl.orEmpty(),
+            chapterIndex = target,
+            chapterUrl = "",
+            chapterPosition = 0
+        )
     }
 
     /** 从指定页、指定位置整体重建一次朗读：用于“等音频超时”后的自愈 */
