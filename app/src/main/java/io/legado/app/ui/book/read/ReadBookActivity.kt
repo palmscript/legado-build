@@ -2097,9 +2097,9 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 音量键翻页
      */
     private fun volumeKeyPage(direction: PageDirection, longPress: Boolean): Boolean {
-        if (binding.readAloudPlayerPanel.isExpanded()) {
-            return false
-        }
+        // 以前面板一展开就直接把音量键翻页关掉，读屏用户于是彻底没有可用的翻页手段：
+        // 单指滑动被读屏吃掉、面板又挡住半屏触摸、音量键还被禁用 —— 只能卡在原地。
+        // 音量键是硬件事件，不受面板和读屏影响，面板开着也应当照常翻页。
         if (!AppConfig.volumeKeyPage) {
             return false
         }

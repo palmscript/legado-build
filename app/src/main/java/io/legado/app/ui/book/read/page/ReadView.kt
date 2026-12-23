@@ -5,10 +5,12 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.os.Build
+import android.os.Bundle
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.Magnifier
 import io.legado.app.R
@@ -283,6 +285,37 @@ class ReadView(context: Context, attrs: AttributeSet) :
 
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
         return true
+    }
+
+    /**
+     * 读屏翻页入口。
+     *
+     * 读屏开着时，单指滑动被读屏拿去当焦点导航，根本传不到这里；
+     * 能传进来的是读屏发出的"滚动"动作（双指上下滑）。以前我们没实现这两个动作，
+     * 所以读屏用户在这个界面上完全翻不动页。这里直接走 pageFactory 的正规翻页路径，
+     * 章内翻页和跨章都由它自己处理，声音跟随也照旧由翻页通知带出去。
+     */
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        when (action) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
+                if (pageDelegate?.isRunning == true) return true
+                pageFactory.moveToNext(upContent = true)
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
+                if (pageDelegate?.isRunning == true) return true
+                pageFactory.moveToPrev(upContent = true)
+                return true
+            }
+        }
+        return super.performAccessibilityAction(action, arguments)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isScrollable = true
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
     }
 
     /**

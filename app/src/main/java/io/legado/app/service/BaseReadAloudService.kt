@@ -1689,9 +1689,13 @@ abstract class BaseReadAloudService : BaseService(),
 
     open fun prevChapter(continuePlayback: Boolean = true) {
         toLast = false
-        val target = ReadBook.durChapterIndex - 1
+        // 页面章号和朗读章号经常不同步（朗读会自己往前跑），
+        // 退章要以两者中靠后的那个为准，否则页面还在第 1 章时按上一章会算出 -1，
+        // 直接变成"什么都没发生"，听感上就是卡在原章。
+        val anchor = maxOf(ReadBook.durChapterIndex, playbackChapterIndex)
+        val target = anchor - 1
         if (target < 0) {
-            AppLog.putDebug("已经是第一章，没有上一章可退")
+            AppLog.putDebug("已经在第一章（页面${ReadBook.durChapterIndex}，朗读$playbackChapterIndex），没有上一章可退")
             if (continuePlayback && !isPlay()) resumeReadAloud()
             return
         }
