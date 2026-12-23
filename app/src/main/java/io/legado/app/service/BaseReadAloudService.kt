@@ -182,6 +182,9 @@ abstract class BaseReadAloudService : BaseService(),
         get() = activeSessionId
     private var needResumeOnAudioFocusGain = false
     private var needResumeOnCallStateIdle = false
+    private var pendingUserPageChapter = -1
+    private var pendingUserPagePosition = -1
+    private var userPageFollowJob: Job? = null
     private var registeredPhoneStateListener = false
     private var dsJob: Job? = null
     private val nextRolePrewarmLock = Any()
@@ -368,34 +371,24 @@ abstract class BaseReadAloudService : BaseService(),
             val chapterPosition = bundle.getInt("chapterPosition", -1)
             if (chapterIndex < 0 || chapterPosition < 0) return@observeEvent
             if (!isPlay()) return@observeEvent
+            // 翻页请求只能合并，不能丢。读屏下连着滑三四页很常见，
+            // 旧写法拿 300ms 直接 return，第二次之后的翻页全被吞掉：
+            // 页面走过去了、声音还留在原处 —— 就是“有的能翻有的不能翻”。
+            pendingUserPageChapter = chapterIndex
+            pendingUserPagePosition = chapterPosition
             val now = System.currentTimeMillis()
-            if (now - lastUserPageFollowAt < USER_PAGE_FOLLOW_THROTTLE_MS) return@observeEvent
-            lastUserPageFollowAt = now
-            if (chapterIndex != ReadBook.durChapterIndex) {
-                // 跨章翻页：这一章的朗读队列已经不是当前这些句子了，
-                // 只能按“章号 + 位置”重新起读，从用户翻到的那个位置接着念。
-                playFromPosition(
-                    bookUrl = ReadBook.book?.bookUrl.orEmpty(),
-                    chapterIndex = chapterIndex,
-                    chapterUrl = "",
-                    chapterPosition = chapterPosition
-                )
-                ReadBook.markReadAloudUserNavigation()
-                return@observeEvent
+            val elapsed = now - lastUserPageFollowAt
+            if (elapsed >= USER_PAGE_FOLLOW_THROTTLE_MS) {
+                lastUserPageFollowAt = now
+                followUserPageTurn()
+            } else {
+                userPageFollowJob?.cancel()
+                userPageFollowJob = lifecycleScope.launch {
+                    delay(USER_PAGE_FOLLOW_THROTTLE_MS - elapsed)
+                    lastUserPageFollowAt = System.currentTimeMillis()
+                    followUserPageTurn()
+                }
             }
-            // 章内翻页：声音跟到新页开头。
-            // 只 seek 播放位置，不写 ReadBook.durChapterPos —— 位置是用户翻出来的，
-            // 朗读只是跟过去，所以页面不会被回弹；这次位置由翻页那边的 saveRead 落库。
-            moveToCue(
-                cueIndex = -1,
-                chapterPosition = chapterPosition,
-                expectedChapterIndex = chapterIndex,
-                play = true,
-                fromUserPage = true
-            )
-            // 音频可能还没合成，seek 未必立刻落地。这里重新给页面一次让位，
-            // 免得朗读的下一条进度事件又把页面拉回旧位置。
-            ReadBook.markReadAloudUserNavigation()
         }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
@@ -946,11 +939,18 @@ abstract class BaseReadAloudService : BaseService(),
      * 服务不销毁，那一刻就什么都不会写，下次进来只能从旧位置（甚至章首）开始。
      */
     private fun maybePersistBreakpoint(position: Int) {
+        // 章号必须是"这段音频真正所属的章"，不能拿页面章号顶替：
+        // 跨章重建的那一两秒里 playbackChapterIndex 还是 -1、页面已经翻到新章，
+        // 用页面章号会把旧章的位置写进新章，断点就跳到别的章节去了。
+        if (playbackChapterIndex < 0) return
+        if (playbackChapterIndex != ReadBook.durChapterIndex) {
+            // 页面已被用户翻到别的章、重建还没跟上：此刻写库一定是错位的位置。
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - lastBreakpointSavedAt < BREAKPOINT_SAVE_INTERVAL_MS) return
         lastBreakpointSavedAt = now
-        val chapter = playbackChapterIndex.takeIf { it >= 0 } ?: ReadBook.durChapterIndex
-        ReadBook.saveReadAloudBreakpoint(chapter, position.coerceAtLeast(0))
+        ReadBook.saveReadAloudBreakpoint(playbackChapterIndex, position.coerceAtLeast(0))
     }
 
     protected fun postReadAloudPlaybackPhase(
@@ -1203,6 +1203,40 @@ abstract class BaseReadAloudService : BaseService(),
             pageChanged = true
             postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED, playing = false)
         }
+    }
+
+    /**
+     * 真正执行“声音跟到用户翻到的那一页”。
+     *
+     * 判据不看通知包里带的章号（那只是翻页那一刻的页面章号），而看此刻
+     * 页面章号与朗读自己的章号是否一致：
+     * - 朗读正在重建（playbackChapterIndex < 0）：旧队列已作废，只能重新起读；
+     * - 章号不同：跨章翻页，按“章号 + 位置”重新起读；
+     * - 章号相同：章内翻页，seek 到新页首即可。
+     */
+    private fun followUserPageTurn() {
+        val pageChapter = ReadBook.durChapterIndex
+        val pagePosition = pendingUserPagePosition
+        if (pagePosition < 0) return
+        if (!isPlay()) return
+        if (playbackChapterIndex < 0 || pageChapter != playbackChapterIndex) {
+            playFromPosition(
+                bookUrl = ReadBook.book?.bookUrl.orEmpty(),
+                chapterIndex = pageChapter,
+                chapterUrl = "",
+                chapterPosition = pagePosition
+            )
+            ReadBook.markReadAloudUserNavigation()
+            return
+        }
+        moveToCue(
+            cueIndex = -1,
+            chapterPosition = pagePosition,
+            expectedChapterIndex = pageChapter,
+            play = true,
+            fromUserPage = true
+        )
+        ReadBook.markReadAloudUserNavigation()
     }
 
     private fun playFromPosition(
@@ -1656,7 +1690,22 @@ abstract class BaseReadAloudService : BaseService(),
         ReadBook.moveToPrevChapter(true, toLast = false, fromReadAloud = true)
     }
 
+    /** 从指定页、指定位置整体重建一次朗读：用于“等音频超时”后的自愈 */
+    internal fun restartReadAloudAt(pageIndex: Int, startPos: Int) {
+        newReadAloud(true, pageIndex, startPos)
+    }
+
     open fun nextChapter(continuePlayback: Boolean = true) {
+        // "跳章节"的根：用户手动跨章翻页时，页面章号已经被改到目标章，
+        // 而朗读还在旧章收尾，旧的播放循环会再走一次 nextChapter()，
+        // 于是章号被推了两格 —— 用户翻到第 30 章，实际落到第 31 章。
+        // 只要页面章号和朗读章号不一致，就说明章号已由用户接管，这里绝不能再自己 +1。
+        if (playbackChapterIndex < 0 || ReadBook.durChapterIndex != playbackChapterIndex) {
+            AppLog.putDebug(
+                "页面章号(${ReadBook.durChapterIndex})与朗读章号($playbackChapterIndex)不一致，朗读不再自动跳章"
+            )
+            return
+        }
         ReadBook.upReadTime()
         AppLog.putDebug("${ReadBook.curTextChapter?.chapter?.title} 朗读结束跳转下一章并朗读")
         prepareChapterTransition(continuePlayback)

@@ -250,6 +250,16 @@ class HttpReadAloudService : BaseReadAloudService(),
     /** 用户要播、但音频还没进播放列表的那一句；合成回来后会自己接上 */
     private var pendingCueIndex: Int? = null
 
+    /** 开始等这一句的时刻；等太久就要自愈，否则翻过去会一直静着 */
+    private var pendingCueSince = 0L
+
+    /** 自愈重建用的落点：用户翻到的那一页 */
+    private var pendingRetryPageIndex = 0
+    private var pendingRetryPageStart = 0
+
+    /** 等音频的上限；超过就直接按当前页重建整章，宁可空档不要无声 */
+    private val pendingCueTimeoutMs = 6000L
+
     /** 被读屏等外部声音抢占后延迟检查一次，确认是不是真的停了 */
     private val resumeCheckHandler = Handler(Looper.getMainLooper())
 
@@ -482,6 +492,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             // 等于把自己的合成任务掐死，于是首句永远等不到，只能让用户点第二次。
             // 现在只记下想播的句子，等播放列表真正更新后再自己接上。
             pendingCueIndex = targetIndex
+            pendingCueSince = System.currentTimeMillis()
+            pendingRetryPageIndex = readAloudCues.getOrNull(targetIndex)?.pageIndex ?: pageIndex
+            pendingRetryPageStart = chapterPosition.coerceAtLeast(0)
             if (fromUserPage) {
                 alignCueToUserPage(targetIndex, chapterPosition)
                 // 用户翻页但音频还没就绪：进度必须报“新页首”，不能报旧位置，
@@ -536,8 +549,21 @@ class HttpReadAloudService : BaseReadAloudService(),
         val pending = pendingCueIndex ?: return
         val index = (0 until exoPlayer.mediaItemCount).firstOrNull { i ->
             mediaItemCueIndex(exoPlayer.getMediaItemAt(i)) == pending
-        } ?: return
+        } ?: run {
+            // 等不到就不再干等：音频可能压根没排到这一句，翻过去就是永久无声。
+            // 超过上限就按用户翻到的那一页整章重建一次，宁可一两秒空档也不要没声音。
+            if (pendingCueSince > 0 &&
+                System.currentTimeMillis() - pendingCueSince >= pendingCueTimeoutMs
+            ) {
+                pendingCueIndex = null
+                pendingCueSince = 0
+                AppLog.putDebug("等待音频超时（段$pending），按当前页重建朗读")
+                restartReadAloudAt(pendingRetryPageIndex, pendingRetryPageStart)
+            }
+            return
+        }
         pendingCueIndex = null
+        pendingCueSince = 0
         playIndexJob?.cancel()
         syncToCueIndex(pending)
         // 首句以前没走过这一层，音量一直是默认值，第二句才切到学习到的增益
