@@ -106,6 +106,9 @@ abstract class BaseReadAloudService : BaseService(),
         /** 朗读推进时把断点落库的间隔。进程被杀最多丢 2 秒。 */
         private const val BREAKPOINT_SAVE_INTERVAL_MS = 2000L
 
+        /** 焦点被抢占后，隔多久试着抢回来一次 */
+        private const val FOCUS_RECOVERY_INTERVAL_MS = 3000L
+
         @JvmStatic
         var isRun = false
             private set
@@ -182,6 +185,14 @@ abstract class BaseReadAloudService : BaseService(),
         get() = activeSessionId
     private var needResumeOnAudioFocusGain = false
     private var needResumeOnCallStateIdle = false
+    /** 焦点是被外部永久抢走的（不是用户自己按的暂停），值得尝试抢回来 */
+    private var focusPreempted = false
+    private var focusRecoveryJob: Job? = null
+    /** 看门狗用：上一次进度真正推进的时刻 */
+    @Volatile
+    internal var lastProgressAt = 0L
+    /** 看门狗用：上一次上报的位置，用来识别"同一位置反复上报" */
+    private var lastReportedProgress = -1
     private var pendingUserPageChapter = -1
     private var pendingUserPagePosition = -1
     private var userPageFollowJob: Job? = null
@@ -292,7 +303,10 @@ abstract class BaseReadAloudService : BaseService(),
     internal fun alignCueToUserPage(cueIndex: Int, pageStartPosition: Int) {
         val cueStart = readAloudCues.getOrNull(cueIndex)?.chapterPosition ?: pageStartPosition
         nowSpeak = cueIndex
-        readAloudNumber = pageStartPosition
+        // readAloudNumber 的语义在整条链路里是"本段段首的章内位置"，
+        // 不是"页首"。这里若塞页首，upTtsProgress 计算出的位置会重复叠加页首，
+        // 落到库里的断点就偏；恢复时又从错误位置起念 —— 表现就是"没从停下的地方接"。
+        readAloudNumber = cueStart
         paragraphStartPos = (pageStartPosition - cueStart)
             .coerceIn(0, contentList.getOrNull(cueIndex)?.length ?: 0)
         pageIndex = readAloudCues.getOrNull(cueIndex)?.pageIndex ?: pageIndex
@@ -878,6 +892,10 @@ abstract class BaseReadAloudService : BaseService(),
         }
         pause = true
         if (abandonFocus) {
+            // 用户主动暂停（点按钮、拔耳机等）：取消"抢回焦点自动续读"，
+            // 否则几秒后它会自己又念起来。
+            focusPreempted = false
+            focusRecoveryJob?.cancel()
             abandonFocus()
         }
         upReadAloudNotification()
@@ -914,6 +932,13 @@ abstract class BaseReadAloudService : BaseService(),
     abstract fun upSpeechRate(reset: Boolean = false)
 
     fun upTtsProgress(progress: Int) {
+        // 看门狗判据必须是"位置真的变了"，而不是"还在一遍遍上报同一个位置"。
+        // 音频卡死时 exoPlayer.currentPosition 不动，循环仍每 100ms 上报同值，
+        // 若按上报时刻算，看门狗就永远发现不了它。
+        if (!pause && progress != lastReportedProgress) {
+            lastReportedProgress = progress
+            lastProgressAt = System.currentTimeMillis()
+        }
         val cue = readAloudCues.getOrNull(nowSpeak)
         postEvent(
             EventBus.READ_ALOUD_PROGRESS,
@@ -947,6 +972,8 @@ abstract class BaseReadAloudService : BaseService(),
             // 页面已被用户翻到别的章、重建还没跟上：此刻写库一定是错位的位置。
             return
         }
+        // 暂停/重建窗口里的位置是过渡值，不写；最后一次播放中的值已经写过了
+        if (pause || !isPlay()) return
         val now = System.currentTimeMillis()
         if (now - lastBreakpointSavedAt < BREAKPOINT_SAVE_INTERVAL_MS) return
         lastBreakpointSavedAt = now
@@ -1565,7 +1592,14 @@ abstract class BaseReadAloudService : BaseService(),
                 AppLog.put("音频焦点丢失,暂停朗读")
                 // 焦点被别人永久拿走了，下次起播必须重新申请
                 focusHeld = false
-                pauseReadAloud()
+                // 读屏播报一次通知就可能这样把我们顶掉。以前这里只暂停、不留退路，
+                // 声音就永久停在原处，听感上就是"朗读突然中断"。
+                val wasPlaying = !pause
+                pauseReadAloud(false)
+                if (wasPlaying) {
+                    focusPreempted = true
+                    scheduleFocusRecovery()
+                }
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -1581,6 +1615,48 @@ abstract class BaseReadAloudService : BaseService(),
                 AppLog.put("音频焦点短暂丢失,不做处理")
             }
         }
+    }
+
+    /**
+     * 焦点被外部抢走后，隔一段时间试着抢回来；抢到就接着念。
+     *
+     * 只处理"被抢占"这一种：用户自己按的暂停会清掉 focusPreempted，
+     * 不会出现"我明明暂停了它自己又开始念"。
+     * 最多试 3 次（约 9 秒）就收手：读屏播报这类短暂抢占能被盖过去，
+     * 而用户真的切去听音乐时，不会一直跟对方抢焦点互相打架。
+     */
+    private fun scheduleFocusRecovery() {
+        focusRecoveryJob?.cancel()
+        focusRecoveryJob = lifecycleScope.launch {
+            var tries = 0
+            while (isActive && focusPreempted && tries < 3) {
+                delay(FOCUS_RECOVERY_INTERVAL_MS)
+                tries++
+                if (!focusPreempted) return@launch
+                if (isPlay()) {
+                    focusPreempted = false
+                    return@launch
+                }
+                if (tryReclaimFocus()) {
+                    AppLog.putDebug("焦点被抢占后已拿回，继续朗读（第${tries}次）")
+                    focusPreempted = false
+                    resumeReadAloud()
+                    return@launch
+                }
+            }
+            if (focusPreempted) {
+                AppLog.putDebug("焦点被抢占后 9 秒未拿回，放弃自动恢复")
+                focusPreempted = false
+            }
+        }
+    }
+
+    /** 静默申请焦点：失败不弹提示、不改变暂停态，交给调用方决定 */
+    private fun tryReclaimFocus(): Boolean {
+        if (AppConfig.ignoreAudioFocus) return true
+        val ok = MediaHelp.requestFocus(mFocusRequest)
+        if (ok) focusHeld = true
+        return ok
     }
 
     private fun upReadAloudNotification() {

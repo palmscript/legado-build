@@ -81,6 +81,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -260,6 +261,12 @@ class HttpReadAloudService : BaseReadAloudService(),
     /** 等音频的上限；超过就直接按当前页重建整章，宁可空档不要无声 */
     private val pendingCueTimeoutMs = 6000L
 
+    /** 静默看门狗：多久检查一次、多久没进度算"死了" */
+    private val SILENT_WATCHDOG_CHECK_MS = 5000L
+    private val SILENT_WATCHDOG_TIMEOUT_MS = 25000L
+    private var silentWatchdogJob: Job? = null
+    private var silentRebuilds = 0
+
     /** 被读屏等外部声音抢占后延迟检查一次，确认是不是真的停了 */
     private val resumeCheckHandler = Handler(Looper.getMainLooper())
 
@@ -404,9 +411,62 @@ class HttpReadAloudService : BaseReadAloudService(),
     override fun onCreate() {
         super.onCreate()
         exoPlayer.addListener(this)
+        startSilentWatchdog()
+    }
+
+    /**
+     * 静默看门狗。
+     *
+     * 长时间听书偶尔会走到"播放态、但没有声音、进度也不动"的死角：
+     * 音频没合成回来、句柄丢了、或者解码器卡住。以前没有任何兜底，
+     * 只能等用户发现不对再手动点一次。这里每 5 秒看一次进度时间戳，
+     * 超过 25 秒没动就按当前页重建一次；连续三次还无效就停手并写日志，
+     * 免得跟一个坏章死磕。
+     */
+    private fun startSilentWatchdog() {
+        if (silentWatchdogJob?.isActive == true) return
+        silentWatchdogJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(SILENT_WATCHDOG_CHECK_MS)
+                if (pause || !isPlay()) {
+                    silentRebuilds = 0
+                    continue
+                }
+                val last = lastProgressAt
+                if (last <= 0L) continue
+                val silentFor = System.currentTimeMillis() - last
+                if (silentFor < SILENT_WATCHDOG_TIMEOUT_MS) {
+                    silentRebuilds = 0
+                    continue
+                }
+                if (silentRebuilds >= 3) {
+                    AppLog.put(
+                        "朗读连续${silentRebuilds}次静默重建仍无声音，停止自愈（静默${silentFor / 1000}秒）"
+                    )
+                    silentRebuilds = 0
+                    lastProgressAt = System.currentTimeMillis()
+                    continue
+                }
+                silentRebuilds++
+                val page = ReadBook.durPageIndex
+                val pageStart = runCatching {
+                    ReadBook.curTextChapter?.getReadLength(page)
+                }.getOrNull() ?: 0
+                val offset = (ReadBook.durChapterPos - pageStart).coerceAtLeast(0)
+                AppLog.put(
+                    "朗读${silentFor / 1000}秒无进度推进，第${silentRebuilds}次按当前页重建" +
+                            "（章${ReadBook.durChapterIndex} 页$page 偏移$offset）"
+                )
+                lastProgressAt = System.currentTimeMillis()
+                runCatching { restartReadAloudAt(page, offset) }
+                    .onFailure { AppLog.put("静默重建出错\n$it", it) }
+            }
+        }
     }
 
     override fun onDestroy() {
+        silentWatchdogJob?.cancel()
+        silentWatchdogJob = null
         httpAudioWatchdogJob?.cancel()
         httpAudioWatchdogJob = null
         runCatching { systemTts?.stop() }
