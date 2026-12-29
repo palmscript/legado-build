@@ -469,10 +469,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         silentWatchdogJob = null
         httpAudioWatchdogJob?.cancel()
         httpAudioWatchdogJob = null
-        runCatching { systemTts?.stop() }
-        runCatching { systemTts?.shutdown() }
+        // 引擎可能正忙着给读屏供声，stop()/shutdown() 会卡在它的 binder 上。
+        // 这里是系统回调、跑在主线程，绝不能等它：只把引用摘掉，释放动作发到后台。
+        val dyingTts = systemTts
         systemTts = null
         systemTtsReady = false
+        releaseTtsOffThread(dyingTts)
         super.onDestroy()
         downloadTask?.cancel()
         exoPlayer.release()
@@ -1363,6 +1365,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     /** 同一个引擎实例不能同时合成两句，否则互相打断，表现就是“读一个字就断” */
     private val systemTtsMutex = Mutex()
 
+    // 引擎的“停”与“释放”统一走父类的 releaseTtsOffThread / interruptTtsOffThread：
+    // 那些调用会卡在引擎的 binder 上，只能发后台，见 BaseReadAloudService 里的注释。
+
     private suspend fun ensureSystemTts(engine: String?): TextToSpeech? {
         val key = engine.orEmpty()
         val existing = systemTts
@@ -1371,13 +1376,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         // 换引擎才释放旧实例：频繁创建销毁会把引擎自身的服务进程拖垮，
         // 拖垮之后连屏幕阅读器和别的朗读一起没声音。
-        withContext(Main) {
-            runCatching { systemTts?.stop() }
-            runCatching { systemTts?.shutdown() }
-            systemTts = null
-            systemTtsReady = false
-            systemTtsEngineKey = key
-        }
+        // 旧实例的 stop()/shutdown() 只发后台，这里不占主线程、也不等它。
+        val previousTts = systemTts
+        systemTts = null
+        systemTtsReady = false
+        systemTtsEngineKey = key
+        releaseTtsOffThread(previousTts)
         val initResult = CompletableDeferred<Int>()
         val created = withContext(Main) {
             if (engine.isNullOrBlank()) {
@@ -1388,7 +1392,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         val status = runCatching { withTimeout(20_000L) { initResult.await() } }.getOrNull()
         if (status != TextToSpeech.SUCCESS) {
-            withContext(Main) { runCatching { created.shutdown() } }
+            // 初始化没成功的实例同样不在主线程碰，它更可能卡在同一个 binder 上
+            releaseTtsOffThread(created)
             ReadAloudToneDiagnostics.record("合成失败：语音库初始化不起来")
             return null
         }
@@ -1580,8 +1585,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             return true
         } catch (e: CancellationException) {
-            // 被外层取消（换章、按停）：让引擎把这一句也停下来，别留一个还在写盘的任务
-            runCatching { tts.stop() }
+            // 被外层取消（换章、按停）：让引擎把这一句也停下来，别留一个还在写盘的任务。
+            // 但 stop() 会卡在引擎 binder 上，这里只发后台，合成线程不等它。
+            interruptTtsOffThread(tts)
             runCatching { part.delete() }
             throw e
         }

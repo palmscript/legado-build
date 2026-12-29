@@ -91,6 +91,9 @@ import splitties.systemservices.notificationManager
 import splitties.systemservices.powerManager
 import splitties.systemservices.telephonyManager
 import splitties.systemservices.wifiManager
+import android.speech.tts.TextToSpeech
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -108,6 +111,42 @@ abstract class BaseReadAloudService : BaseService(),
 
         /** 焦点被抢占后，隔多久试着抢回来一次 */
         private const val FOCUS_RECOVERY_INTERVAL_MS = 3000L
+
+        /**
+         * 语音引擎的“停”和“释放”一律只发到这条后台线程上。
+         *
+         * TextToSpeech 的 stop()/shutdown() 内部走 runAction，拿锁之后同步跨进程调用引擎的
+         * binder。引擎（读屏也在用它）要是正忙或者半死，调用线程就一直等着——runCatching
+         * 只能拦异常，拦不住“卡住不返回”。
+         * onDestroy 是系统回调、跑在主线程，卡在那里就是整台手机定住十几秒，然后被系统当
+         * ANR 杀掉进程，用户看到的就是“卡住，一会儿自己回到桌面”。合成线程被卡住则表现为
+         * “念着念着没了，越听越密”。
+         * 所以这两个动作永远只发到后台：主线程和合成线程都立刻返回，不 join、不等待。
+         */
+        private val ttsControlExecutor: ExecutorService =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "readAloud-tts-control").apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
+                }
+            }
+
+        /** 只打断当前这一句，实例继续复用（合成被取消时用） */
+        fun interruptTtsOffThread(tts: TextToSpeech?) {
+            if (tts == null) return
+            ttsControlExecutor.execute {
+                runCatching { tts.stop() }
+            }
+        }
+
+        /** 彻底释放一个实例（退出朗读服务、换引擎、初始化失败、清空朗读时用） */
+        fun releaseTtsOffThread(tts: TextToSpeech?) {
+            if (tts == null) return
+            ttsControlExecutor.execute {
+                runCatching { tts.stop() }
+                runCatching { tts.shutdown() }
+            }
+        }
 
         @JvmStatic
         var isRun = false

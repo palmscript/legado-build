@@ -140,10 +140,9 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             queueContext = null
             textToSpeech.also { textToSpeech = null }
         }
-        tts?.runCatching {
-            stop()
-            shutdown()
-        }
+        // 这次释放同样只发后台：clearTTS 由阅读页销毁等主线程路径直接调用，
+        // 引擎正忙时 stop()/shutdown() 会卡在它的 binder 上，不能在那儿等。
+        releaseTtsOffThread(tts)
         ttsInitFinish = false
     }
 
