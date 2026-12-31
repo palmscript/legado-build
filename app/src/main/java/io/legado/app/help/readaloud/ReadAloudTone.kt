@@ -140,11 +140,10 @@ class ReadAloudToneFilter {
             next[i] = ReadAloudTone.dbToGain(profile.gains[i])
         }
         gains = next
-        // 抬高某个频段之前先整体留出同样的余量（headroom），净增益永远不超过 1。
-        // 否则引擎把音量拉满、波形本来就在满刻度，再抬 6.6dB 低音，波峰直接顶平，
-        // 听感就是爆音。这样改相对频响不变，只是整体电平压下去一点，绝不会削波。
-        val maxBoostDb = (profile.gains.maxOrNull() ?: 0f).coerceAtLeast(0f)
-        preGain = ReadAloudTone.dbToGain(profile.preGainDb - maxBoostDb)
+        // 这里不再提前扣余量。抬起来的频段确实会把波峰推高，但波峰由播放端的
+        // 动态限幅当场压住（ReadAloudLoudnessAudioProcessor 的子块峰值归一），
+        // 提前把整段固定压低几个 dB 的代价是“平时不响”，听众只会觉得声音变小了。
+        preGain = ReadAloudTone.dbToGain(profile.preGainDb)
     }
 
     fun reset() {
