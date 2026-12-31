@@ -791,7 +791,7 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             return SettingChoiceSpec(
                 key = PreferKey.readAloudSpeedBoost,
                 title = "语速倍速（测试）",
-                summary = "每档加 0.5 倍，3 倍以上第三方语音库容易出金属音",
+                summary = "最高 5 倍；3 倍以上容易出现金属音，4~5 倍会明显掉字，只适合扫读",
                 options = options,
                 selectedValue = current,
                 enabled = AppConfig.sysVoiceEnhance,
