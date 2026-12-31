@@ -1284,10 +1284,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.sysVoiceEnhance, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.sysVoiceEnhance, value)
 
-    /** 语速倍速档位：0=1.0 倍，1=1.5，2=2.0，3=2.5，4=3.0，5=4.0，6=5.0 */
+    /** 语速倍速档位：每档加 0.5，0 档=1.0 倍，8 档=5.0 倍 */
     var readAloudSpeedBoost: Int
         get() = appCtx.getPrefInt(PreferKey.readAloudSpeedBoost, 0)
-        set(value) = appCtx.putPrefInt(PreferKey.readAloudSpeedBoost, value.coerceIn(0, 6))
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudSpeedBoost, value.coerceIn(0, 8))
 
     /** 本地密码提示是否已经弹过一次，弹过就不再自动弹 */
     var localPasswordPrompted: Boolean

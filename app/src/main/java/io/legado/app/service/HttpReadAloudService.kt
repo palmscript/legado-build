@@ -179,23 +179,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     private val synthesizingCues =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Int, Boolean>())
 
-    /**
-     * 语速倍速档位：0=1.0，1=1.5，2=2.0，3=2.5，4=3.0，5=4.0，6=5.0。
-     *
-     * 前五档每档加 0.5；3.0 之后直接跳到 4.0、5.0，这两档是极速扫读用的，
-     * 语音会明显失真（时间拉伸拉太狠），听不清属正常，不是处理坏了。
-     */
-    private fun readAloudSpeedFactor(): Float {
-        return when (AppConfig.readAloudSpeedBoost.coerceIn(0, 6)) {
-            0 -> 1.0f
-            1 -> 1.5f
-            2 -> 2.0f
-            3 -> 2.5f
-            4 -> 3.0f
-            5 -> 4.0f
-            else -> 5.0f
-        }
-    }
+    /** 语速倍速档位：每档加 0.5，0 档=1.0 倍，8 档=5.0 倍 */
+    private fun readAloudSpeedFactor(): Float =
+        1.0f + 0.5f * AppConfig.readAloudSpeedBoost.coerceIn(0, 8)
 
     private companion object {
         /** 听感调参版本：参数一改就换号，旧目录整批作废，避免播放上一版处理过的文件 */
