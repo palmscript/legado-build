@@ -1427,12 +1427,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         // 只有文件名和字数，不带正文。
         AppLog.putDebug("系统合成请求 cue=$fileName 字数=${speakText.length}")
         // 屏幕阅读器与我们共用同一个语音引擎服务，它一开口就会把写文件的任务踢掉。
-        // 这不是引擎坏了，重试一两次通常就过；连着几次真失败才计入降级。
+        // 这不是引擎坏了，重试两次通常就过；真失败就交给上游的静音占位，接着往下念。
         var attempt = 0
         while (attempt < SYNTH_RETRY_TIMES) {
             attempt++
             if (systemTtsMutex.withLock { synthesizeOnce(tts, file, speakText, fileName) }) {
-                systemSynthesisFailures = 0
                 return true
             }
             file.delete()
@@ -1692,24 +1691,15 @@ class HttpReadAloudService : BaseReadAloudService(),
         return File("${ttsFolderPath()}$name.mp3")
     }
 
-    private var systemSynthesisFailures = 0
-
     /**
-     * 系统语音引擎不支持合成到文件时，原来会用静音段顶上，表现就是“朗读没声音”。
-     * 连续失败就自动关掉增强、切回直接播报，至少保证有声。
+     * 系统语音引擎这一句没合成出音频，只记一笔诊断。
+     *
+     * 这里不改变任何状态：这一句由上游的静音占位顶上，播放继续往下走。
+     * 以前这里会在连续失败后降级并停掉朗读服务（自建逻辑，上游没有），
+     * 结果是引擎短暂抽风一次就把整本书的朗读停死，只能靠用户手动点回来。
      */
     private fun noteSystemSynthesisFailure() {
-        systemSynthesisFailures++
         ReadAloudToneDiagnostics.record("合成失败：语音库没有产出音频，已用静音占位")
-        // 连续失败只做本次降级，不改用户的增强开关。
-        // 改了开关就等于永久放弃听感处理，用户看到的是“对某些语音库就是没效果”。
-        if (systemSynthesisFailures >= 3) {
-            systemSynthesisFailures = 0
-            ReadAloudToneDiagnostics.record("连续三次合成失败，本次改回直接播报，开关保持开启")
-            AppLog.put("系统语音合成连续失败，本次降级为直接播报，增强开关未关闭")
-            ReadAloud.upReadAloudClass()
-            ReadAloud.stop(this)
-        }
     }
 
     private fun createSpeakFile(name: String): File {
