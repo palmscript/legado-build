@@ -73,8 +73,13 @@ object ReadAloudSpeakerLoudnessManager {
         val key = speakerKey(item, route)
         val snapshot = stats()
         val stat = snapshot[key]
-        val maxGain = (AppConfig.readAloudMaxSpeakerGain / 100f).coerceIn(1.05f, 2.4f)
-        val minGain = (1f / maxGain).coerceIn(0.35f, 1f)
+        // 只压不提：增益上限锁死在 1.0，任何情况下都不再放大。
+        // 引擎自己的音量决定它合成出来的波形电平，我们一旦乘上大于 1 的数，
+        // 波峰就会顶过满刻度，软限幅把峰压平，听感直接是爆音、炸、沙。
+        // 音量归引擎管，这里只负责把过响的句子压下来。
+        val maxGain = 1f
+        val minGain = (1f / (AppConfig.readAloudMaxSpeakerGain / 100f).coerceIn(1.05f, 2.4f))
+            .coerceIn(0.35f, 1f)
         val targetDb = medianDb(snapshot.values)
         val learnedGain = if (stat != null && targetDb != null) {
             val speakerDb = stat.dbForGain()

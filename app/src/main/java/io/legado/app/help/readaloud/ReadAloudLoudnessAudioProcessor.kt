@@ -32,7 +32,8 @@ class ReadAloudLoudnessAudioProcessor : BaseAudioProcessor() {
     private var fadeEnv = 1f
 
     fun setGain(gain: Float) {
-        val next = gain.coerceIn(0.35f, 2.4f)
+        // 上限 1.0：只能压，不能提。放大就会把引擎本来就满刻度的波峰顶平，产生爆音。
+        val next = gain.coerceIn(0.35f, 1f)
         if (abs(next - targetGain) < 0.01f) return
         targetGain = next
         rampSamplesRemaining = 1_600
